@@ -1,8 +1,74 @@
 // Exercise the numeric installers and file-lookup import hooks against a private
 // copy of the mapped game image. No game code runs.
+#define SEF_PROXY_WINMM
 #include "../src/dllmain.cpp"
 
 namespace {
+int sidebarLayouts;
+uint8_t* sidebarGridField;
+void __fastcall RecordSidebarLayout(uint8_t*) {
+    ++sidebarLayouts;
+    if (sidebarGridField) {
+        uint8_t* replacement = nullptr;
+        memcpy(sidebarGridField, &replacement, sizeof(replacement));
+    }
+}
+
+bool TestSidebarLayout(HMODULE self, const locate::Image& img) {
+    std::string error;
+    auto* loop = locate::FindOne(img, "sidebar loop", sidebar::kLoop, error);
+    if (!loop)
+        return false;
+    uint8_t original[48];
+    memcpy(original, loop, sizeof(original));
+    // A different insert overload must leave the entire loop at its original behavior.
+    auto* forward = locate::FindOne(img, "grid add forwarding call", sidebar::kForward, error);
+    if (!forward)
+        return false;
+    int32_t displacement = locate::Disp32(forward + 18);
+    memset(forward + 18, 0, sizeof(displacement));
+    bool rejected = !sidebar::Install(img, error) && memcmp(loop, original, sizeof(original)) == 0;
+    memcpy(forward + 18, &displacement, sizeof(displacement));
+    if (!rejected)
+        return false;
+    // Use the same setting and installer as the DLL. Both edits must land in this loop.
+    InstallSidebarLayout(self, img);
+    original[sidebar::kLayoutFlag] = 0;
+    if (memcmp(loop, original, sidebar::kLoopExit) != 0 || loop[sidebar::kLoopExit] != 0xe8 ||
+        loop[33] != 0x90 || loop[34] != 0x90 || memcmp(loop + 35, original + 35, sizeof(original) - 35) != 0)
+        return false;
+    auto* adapter = locate::RelTarget(loop + sidebar::kLoopExit + 1, loop + sidebar::kLoopExit + 5);
+    if (!locate::MatchAt(adapter, locate::Parse("49 8B CE FF 25 00 00 00 00")) ||
+        At<uintptr_t>(adapter, 9) != reinterpret_cast<uintptr_t>(&sidebar::Finish))
+        return false;
+    // All supported builds use the named GOG layouts. Check independently of the locator.
+    if (sidebar::gridOffset != 0xa58 || sidebar::countOffset != 0x284 || sidebar::layoutSlot != 0x280)
+        return false;
+    void* vtable[0x280 / 8 + 1]{};
+    vtable[0x280 / 8] = reinterpret_cast<void*>(&RecordSidebarLayout);
+    uint8_t grid[0x288]{}, gui[0xa60]{};
+    auto* tablePtr = vtable;
+    auto* gridPtr = grid;
+    memcpy(grid, &tablePtr, sizeof(tablePtr));
+    memcpy(gui + 0xa58, &gridPtr, sizeof(gridPtr));
+    for (int count : {0, 1, 12}) {
+        memcpy(grid + 0x284, &count, sizeof(count));
+        sidebarLayouts = 0;
+        if (sidebar::Finish(gui) != grid || sidebarLayouts != (count > 0 ? 1 : 0))
+            return false;
+    }
+    // The native state pass loads the grid again after the layout callbacks.
+    sidebarGridField = gui + 0xa58;
+    auto* afterLayout = sidebar::Finish(gui);
+    sidebarGridField = nullptr;
+    if (afterLayout != nullptr)
+        return false;
+    memcpy(gui + 0xa58, &gridPtr, sizeof(gridPtr));
+    memset(grid, 0, sizeof(tablePtr)); // unreadable layout dispatch at the batch boundary
+    return sidebar::Finish(gui) == grid && !sidebar::deferredFlag && loop[sidebar::kLayoutFlag] == 1 &&
+           sidebar::Finish(gui) == grid;
+}
+
 int nativeLedgerCalls = 0;
 void __fastcall NativeLedgerChange(uint8_t*, uint8_t*, int64_t) {
     ++nativeLedgerCalls;
@@ -15,23 +81,22 @@ void __fastcall FaultReadingStockpile(uint8_t*, void*, bool) {
 }
 
 bool TestLedgerFallback() {
-    struct Registry {
-        uint8_t padding[0x14]{};
-        int count = 2;
-    } registry;
+    uint8_t registry[0x68]{};
+    const int count = 2;
+    memcpy(registry + g_resourceLedger.registryCount, &count, sizeof(count));
     struct Resource {
         uint8_t padding[0x18]{};
         int index;
         uint8_t* Bytes() { return reinterpret_cast<uint8_t*>(this); }
     } valid{{}, 0}, pastStockpile{{}, 2}, pastConversion{{}, 1}, negative{{}, -1};
-    uint8_t* registryPtr = reinterpret_cast<uint8_t*>(&registry);
+    uint8_t* registryPtr = registry;
     g_resourceLedger.resources = &registryPtr;
     g_resourceLedger.resourceIndex = offsetof(Resource, index);
     g_ledgerOriginalAdd = g_ledgerOriginalRemove = &NativeLedgerChange;
     g_ledgerOriginalConvert = &NativeLedgerConvert;
 
-    void* vtable[0x98 / 8]{};
-    vtable[0x90 / 8] = reinterpret_cast<void*>(&FaultReadingStockpile);
+    void* vtable[0xa8 / 8]{};
+    vtable[g_resourceLedger.readSlot] = reinterpret_cast<void*>(&FaultReadingStockpile);
     auto* vtablePtr = vtable;
     auto* economy = reinterpret_cast<uint8_t*>(&vtablePtr);
     LedgerAdd(economy, valid.Bytes(), 1);
@@ -54,9 +119,12 @@ bool TestLedgerFallback() {
 }
 }
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
     if (argc != 2)
         return 2;
+    auto game = gameversion::Read(argv[1]);
+    bool is460 = !strcmp(game.hash, "6b23d65a93d2a96b1544fed649d1f383a23e84dbe31082ee25897ab4cef0971c") ||
+                 !strcmp(game.hash, "a33b4fada490395abf20541b0aaf751c81cc5aa73173d34b1e18b54c7dddce71");
     HMODULE self = GetModuleHandleW(nullptr);
     const char* options[] = {
         "resource_amount_rounding",     "fixed_point_conversion",      "fleet_power_arithmetic",
@@ -67,9 +135,10 @@ int main(int argc, char** argv) {
     for (auto option : options)
         if (!WritePrivateProfileStringA("numeric_fixes", option, "1", ini.c_str()))
             return 2;
-    if (!WritePrivateProfileStringA("speed", "fast_file_lookups", "1", ini.c_str()))
+    if (!WritePrivateProfileStringA("speed", "fast_file_lookups", "1", ini.c_str()) ||
+        !WritePrivateProfileStringA("speed", "batch_sidebar_layout", "1", ini.c_str()))
         return 2;
-    auto mod = LoadLibraryExA(argv[1], nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    auto mod = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!mod)
         return 2;
     auto mapped = reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(mod) & ~uintptr_t(3));
@@ -87,6 +156,11 @@ int main(int argc, char** argv) {
         memcpy(base + section[i].VirtualAddress, mapped + section[i].VirtualAddress, section[i].Misc.VirtualSize);
     g_base = reinterpret_cast<uintptr_t>(base);
     auto image = locate::Describe(base);
+    auto* boundedConversion = is460 ? fixedpointoverflow::LocateBoundedConversion(image) : nullptr;
+    std::string roundingError;
+    auto* rounding = resourceoverflow::Locate(image, roundingError);
+    uint8_t rounded[resourceoverflow::kSize];
+    bool expectRounding = rounding && resourceoverflow::Prepare(rounding, rounded);
     InitializeCriticalSection(&g_logLock);
     g_log = stdout;
     InstallIncomeProduction(self, image);
@@ -120,19 +194,30 @@ int main(int argc, char** argv) {
         }
     };
     check(g_ledgerOriginalAdd && g_ledgerOriginalRemove && g_ledgerOriginalConvert, "single stockpile hooks");
-    check(g_fixedConversionInstalled, "fixed-point prerequisite");
+    check(expectRounding && memcmp(rounding, rounded, sizeof(rounded)) == 0, "whole-unit rounding");
+    check(g_fixedConversionInstalled == !is460, "fixed-point prerequisite");
+    if (is460)
+        check(boundedConversion &&
+                  locate::MatchAt(boundedConversion, locate::Parse(numericpatterns::kBoundedBinaryToDecimal460)),
+              "bounded native fixed-point conversion retained");
     check(g_incomeArithmeticInstalled && g_originalIncomeCalculation, "exact income target");
     check(!g_incomeOn, "legacy shortcut superseded by exact income target");
-    check(g_originalHull[0] && g_originalHull[1] && g_originalPoints[0] && g_originalPoints[1], "fleet points");
-    check(g_originalFleetPower && g_originalHealthPower, "fleet power");
+    auto hooks = [&](bool enabled, const char* name, auto... originals) {
+        check(((bool(originals) == enabled) && ...), name);
+    };
+    hooks(true, "fleet points", g_originalHull[0], g_originalHull[1], g_originalPoints[0], g_originalPoints[1]);
+    hooks(true, "fleet power", g_originalFleetPower, g_originalHealthPower);
+    check(!g_fleetPowerIncomplete && !g_fleetStatsIncomplete, "complete fleet groups");
     check(g_originalResourceMultiply != nullptr, "resource multiplication");
     check(g_originalMilitaryFormat != nullptr, "military formatter");
-    auto blocks = [&](numericpatch::Block* begin, size_t n) {
+    auto blocks = [&](numericpatch::Block* begin, size_t n, bool enabled = true) {
         for (size_t i = 0; i < n; ++i)
-            check(begin[i].at && begin[i].at[0] == 0xe9, "arithmetic entry jump");
+            check((begin[i].at && begin[i].at[0] == 0xe9) == enabled, "arithmetic entry jump");
     };
     blocks(g_resourceLedger.batches, 2);
-    blocks(g_diplomacyOverflow.blocks, diplomacyoverflow::kBlockCount);
+    check(g_diplomacyArithmeticInstalled && g_diplomacyOverflow.blockCount == (is460 ? 34 : 35),
+          "complete diplomatic arithmetic group");
+    blocks(g_diplomacyOverflow.blocks, g_diplomacyOverflow.blockCount);
     blocks(g_numericDisplay.rounds, 8);
     blocks(g_countryTotals.blocks, 3);
     blocks(g_forecastOverflow.blocks, 3);
@@ -140,21 +225,23 @@ int main(int argc, char** argv) {
     blocks(g_diploVotes.blocks, 7);
     blocks(g_federationSums.blocks, federationsums::kCount);
     blocks(g_diploDisplay.blocks, diplodisplay::kCount);
-    blocks(g_incomeProduction.producers.blocks.data(), incomeproducers::kCount);
+    check(g_incomeProduction.producers.count == (is460 ? 121 : 116), "all income atomic additions");
+    blocks(g_incomeProduction.producers.blocks.data(), g_incomeProduction.producers.count);
     blocks(g_incomeProduction.boundaries, 6);
     for (auto original : g_incomeProduction.originals)
-        check(original != nullptr, "income production boundaries");
+        hooks(true, "income production boundaries", original);
     blocks(&g_shipFormula.block, 1);
-    check(g_shipStats.originals[0] && g_shipStats.originals[1] && g_shipStats.originals[2], "ship maximum stats");
+    hooks(true, "ship maximum stats", g_shipStats.originals[0], g_shipStats.originals[1], g_shipStats.originals[2]);
     blocks(g_componentMath.blocks, 2);
-    check(g_shipDamage.originals[0] && g_shipDamage.originals[1] && g_shipDamage.originals[2],
-          "ship damage and helpers");
+    hooks(true, "ship damage and helpers", g_shipDamage.originals[0], g_shipDamage.originals[1],
+          g_shipDamage.originals[2]);
     for (int i = 0; i < 4; ++i)
-        check(g_designCache.originals[i] != nullptr, "design cache entry hooks");
-    check(g_designCache.originals[5] != nullptr, "design modifier contributions");
-    check(g_designCache.originals[6] != nullptr, "grouped design descriptions");
+        hooks(true, "design cache entry hooks", g_designCache.originals[i]);
+    hooks(true, "design cache helpers", g_designCache.originals[5], g_designCache.originals[6]);
     blocks(g_designCache.blocks, 6);
     check(g_filesOn && g_origCreateFileW && g_origGetAttributes, "file lookup import hooks");
+    if (!is460)
+        check(TestSidebarLayout(self, image), "4.5.x left sidebar batch and final layout dispatch");
     if (!TestLedgerFallback()) {
         ++failures;
         puts("FAIL native stockpile fallback must check resource slots after an arithmetic fault");

@@ -80,6 +80,20 @@ using ProcessStringFn = game::String*(__fastcall*)(void* text, game::String* out
 using AccessVariablesFn = uint8_t*(__fastcall*)(uint8_t* scope, const game::String* name);
 using FindVariableFn = void*(__fastcall*)(uint8_t* map, uint8_t** entry, const game::String* key);
 using SetVariableFn = void(__fastcall*)(uint8_t* variables, const game::String* name, int64_t value);
+// 4.6.0: variables are keyed by an interned 16-bit flag id.
+struct FlagView {
+    const char* text;
+    int32_t size;
+    uint8_t flag; // 0: not a dynamic name
+    uint8_t pad[3];
+};
+static_assert(sizeof(FlagView) == 16, "FlagView layout");
+using CreateFlagFn = uint16_t*(__fastcall*)(uint16_t* out, const game::String* name);
+using FindFlagFn = uint16_t*(__fastcall*)(uint16_t* out, const FlagView* name);
+using VariablesByIdFn = uint8_t*(__fastcall*)(uint8_t* scope, uint16_t id);
+using HasVariableFn = bool(__fastcall*)(uint8_t* variables, uint16_t id);
+using VariableValueFn = int64_t*(__fastcall*)(uint8_t* variables, int64_t* out, uint16_t id);
+using SetVariableByIdFn = void(__fastcall*)(uint8_t* variables, uint16_t id, int64_t value);
 ProcessStringFn g_origProcessString = nullptr;
 
 const char* StoreName(pdxstore::Which which) {

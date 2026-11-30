@@ -86,9 +86,9 @@ inline bool LocateState(const locate::Image& image, StateLocations& out, std::st
     s.occupation = locate::FindOne(image, "starbase occupation", kOccupation, error);
     auto* walk = locate::FindOne(image, "starbase upgrade queue traversal", kQueueWalk, error);
     auto* upgrade = locate::FindOne(image, "starbase upgrade validation", kCanUpgrade, error);
-    auto* module = locate::FindOne(image, "module deserializer", kReadModule, error);
-    auto* building = locate::FindOne(image, "building deserializer", kReadBuilding, error);
-    auto* level = locate::FindOne(image, "level deserializer", kReadLevel, error);
+    auto* module = locate::FindOneOf(image, "module deserializer", kReadModule, kReadModule460, error);
+    auto* building = locate::FindOneOf(image, "building deserializer", kReadBuilding, kReadBuilding460, error);
+    auto* level = locate::FindOneOf(image, "level deserializer", kReadLevel, kReadLevel460, error);
     if (!s.owner || !s.occupation || !walk || !upgrade || !module || !building || !level)
         return false;
     s.queues = reinterpret_cast<uint8_t**>(locate::RelTarget(walk + 0xa1, walk + 0xa5));
@@ -102,10 +102,10 @@ inline bool LocateState(const locate::Image& image, StateLocations& out, std::st
     s.definitions[1] = reinterpret_cast<uint8_t**>(locate::RelTarget(module + 0x3d, module + 0x41));
     s.definitions[2] = reinterpret_cast<uint8_t**>(locate::RelTarget(building + 0x3d, building + 0x41));
     auto* lookup = locate::RelTarget(module + 0x42, module + 0x46);
-    auto* array = uishortcuts::InFunction(lookup, 0x100, "41 8B 77 ?? 85 F6 7E 57 4D 8B 67 ?? 48 83 7D FF 10");
+    auto* array = uishortcuts::InFunction(lookup, 0x100, "41 8B 77 ?? 85 F6 7E ?? 4D 8B 67 ?? 48 83 7D FF 10");
     auto* m = locate::FindOne(
         image, "completed starbase modules",
-        "4D 63 46 14 44 3B 87 ?? ?? ?? ?? 7C 09 4C 8B 2D ?? ?? ?? ?? EB 0B 48 8B 87 ?? ?? ?? ?? 4E 8B 2C C0", error);
+        "4D 63 ?? 14 44 3B 87 ?? ?? ?? ?? 7C 09 4C 8B 2D ?? ?? ?? ?? EB 0B 48 8B 87 ?? ?? ?? ?? 4E 8B 2C C0", error);
     auto* b = locate::FindOne(
         image, "completed starbase buildings",
         "4C 63 46 14 44 3B 83 ?? ?? ?? ?? 7C 09 48 8B 2D ?? ?? ?? ?? EB 0B 48 8B 83 ?? ?? ?? ?? 4A 8B 2C C0", error);

@@ -3,12 +3,63 @@
 The runner benchmarks the current WinMM build of Stellaris Engine Fixes on Windows. It starts
 a fresh game for every arm, loads a fixed save, runs at speed 5, measures an exact date range,
 and closes the process before the next launch. It repeats A/B in alternating order for each
-setting and save. See [the fixture list](saves/README.md) for the four save names and measurement windows.
-Supply your own saves.
+setting and save. See [the fixture list](saves/README.md) for the four tracked save names and windows.
+
+## Run saves headless
+
+Use `headless.py` to start Stellaris once, run each save for an exact number of **game days** at
+the fastest speed without drawing anything, and close the game. Give it one or more local,
+single-player, non-Ironman save paths in the desired order. Repeat a path to reload the original
+save. For example, from the repository root:
+
+```powershell
+python tools\bench\headless.py --game-dir 'D:\Games\Stellaris' --profile-template "$env:USERPROFILE\Documents\Paradox Interactive\Stellaris" --days 90 --warmup-days 3 tools\bench\saves\earlyGame.sav tools\bench\saves\lateGame.sav
+```
+
+Close any running game first. For modded saves, pass `--profile-template <profile-folder>` with
+their active mod descriptors, DLC and notification settings; it is only read. All saves in a
+queue share one playset and one SEF configuration. The default warm-up is zero, so `--days 90`
+advances exactly 90 days from each save. Adding three warm-up days advances 93 and measures the
+final 90.
+
+The game starts on a private Windows desktop with SEF's `[headless]` mode on
+([re/headless.md](../../re/headless.md)): in a loaded game nothing is drawn or presented, frames
+don't wait for vsync or a frame cap, its windows stay hidden, and it has no sound. The main menu and load screens
+still draw, so the game still needs a working Direct3D 11 device.
+
+| Option | Effect |
+|---|---|
+| `--draw` | the normal, drawing game (`[headless] enabled=0`), for comparisons |
+| `--affinity 0-5` | run on these logical processors (`0-3,8` or a mask `0xFF` also work); the game's worker threads are sized for them |
+| `--threads N` | the game's "usable threads" (N - 1 workers, at least 3) instead of the count for those processors |
+| `--sound` | keep the game's sound (headless runs have no audio device by default) |
+| `--warp` | create the Direct3D 11 device on WARP, the CPU renderer |
+| `--show-window` | leave the (frozen) window shown |
+| `--dump-gamestate` | after each run, write the game state as text (`dump_sef_run<n>.sav.txt` in the run folder) |
+
+`compare_dumps.py a.sav.txt b.sav.txt` compares two dumps. The game is not reproducible from a save
+on several threads (re/ai.md 2.7), so compare dumps from runs with `--affinity 2` (one processor).
+The runner checks the game log for the settings it asked for.
+
+While a save runs, the terminal shows the game's status every 5 seconds, overwritten in place:
+date, days per second, speed or paused, live fleets and ships, memory. The mod logs these as
+`status` lines in `stellaris-engine-fixes.log`.
+
+It uses the game's in-session Load action for subsequent saves. Each completed run is written to
+`results.json` in the printed output folder, along with its dates, PID, milliseconds per day,
+simulation and frame times. The first load includes process startup. Later loads are timed from
+the reload request. Peak memory covers the process lifetime. Use the fresh-process A/B runner
+below to compare startup costs or independent memory peaks. A pause, failed load or timeout ends
+the queue and preserves the completed results. The same `CANCEL` file and installation recovery
+procedure below apply to both runners.
+
+On Steam 4.5.4 (Ryzen 7 9800X3D, the modded fixtures, 60 days after 3 warm-up days, two runs
+each in one process), headless ran the early save at 71.1 ms per day against 81.9 drawing, and
+the late save at 255.4 against 308.2 ms.
 
 ## Run
 
-Run `.\build.bat release` first. Close Stellaris and leave Steam running
+Build `build.bat release` first. Close Stellaris and leave Steam running
 for the Steam build. Preview the cases and fixture availability.
 
 ```powershell
@@ -32,7 +83,7 @@ and no mods. The executable, DLL, baseline INI and fixture hashes go into `manif
 
 ## Comparisons
 
-The baseline is the repo's INI or the file passed to `--ini`. The matrix covers the ten
+The baseline is the repo's INI or the file passed to `--ini`. The matrix covers the eleven
 optimizations in `[speed]` and the five documented allocator settings in `[mimalloc]`.
 Verification switches and SEF script storage are off in both arms. The four load-time cases
 report launch-to-save-ready time as their primary metric. Both arms also record the
@@ -47,8 +98,8 @@ cannot reserve the requested amount. The large-page toggle also reports any fail
 enable large pages. For `fast_income_target`, both arms
 disable the numeric fix that supersedes it.
 
-The `all` case runs the full performance bundle. A disables all 15 settings, including
-mimalloc. B enables all 15 using the comparison values above, including eager commit,
+The `all` case runs the full performance bundle. A disables all 16 settings, including
+mimalloc. B enables all 16 using the comparison values above, including eager commit,
 large pages and the requested huge-page reservation. It reports both wall time per game
 day and launch-to-save-ready time. If Windows falls back from huge or large pages, the bundle
 reports the fallback alongside the timings. Verification switches stay off in both arms.

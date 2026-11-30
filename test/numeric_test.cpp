@@ -7,6 +7,7 @@
 #include "../src/numeric/economy/resourcearithmetic.h"
 
 namespace {
+static_assert(numericpatterns::kHealthPower460Size == fleetoverflow::kHealthSize + 30);
 int failures = 0, calls = 0, uncachedCalls = 0;
 void Check(bool ok, const char* what) {
     if (!ok && ++failures <= 20)
@@ -42,14 +43,15 @@ struct NativeFleet {
         if (!code)
             return;
         memcpy(code, loc.power, fleetoverflow::kPowerSize);
-        memcpy(code + 512, loc.healthPower, fleetoverflow::kHealthSize);
+        size_t shift = loc.boundedHealthConversion ? 30 : 0;
+        memcpy(code + 512, loc.healthPower, fleetoverflow::kHealthSize + shift);
         Jump(code + 1024, reinterpret_cast<void*>(&ShipPower));
         Relative(code + 101, code + 4096);
         Relative(code + 149, code + 4104);
         Relative(code + 163, code + 1024);
-        Relative(code + 512 + 325, code + 4096);
-        Relative(code + 512 + 373, code + 4104);
-        Relative(code + 512 + 386, code + 1024);
+        Relative(code + 512 + 325 + shift, code + 4096);
+        Relative(code + 512 + 373 + shift, code + 4104);
+        Relative(code + 512 + 386 + shift, code + 1024);
         // Execute the same stolen prologue + absolute continuation used by the runtime fallback.
         memcpy(code + 1056, code, fleetoverflow::kPowerStolen);
         Jump(code + 1056 + fleetoverflow::kPowerStolen, code + fleetoverflow::kPowerStolen);
@@ -154,9 +156,10 @@ void FleetTests(const locate::Image& img) {
         fake.code.push_back({bytes.data(), bytes.data() + bytes.size()});
         fleetoverflow::Locations found;
         Check(fleetoverflow::Locate(fake, found, error), "synthetic relocated fleet patterns");
-        bytes[512 + 306] ^= 4; // masked count offset must still agree with the other function
+        size_t count = 512 + (loc.boundedHealthConversion ? 333 : 306);
+        bytes[count] ^= 4;
         Check(!fleetoverflow::Locate(fake, found, error), "fleet layout cross-check rejects mismatch");
-        bytes[512 + 306] ^= 4;
+        bytes[count] ^= 4;
         bytes.insert(bytes.end(), loc.power, loc.power + fleetoverflow::kPowerSize);
         fake.code[0] = {bytes.data(), bytes.data() + bytes.size()};
         Check(!fleetoverflow::Locate(fake, found, error), "duplicate fleet pattern rejected");
@@ -190,6 +193,13 @@ void FleetTests(const locate::Image& img) {
     f.Count(1);
     f.Health(0, 0);
     f.Compare(true);
+    if (loc.boundedHealthConversion) {
+        f.Power(0, 1, 0);
+        for (int64_t whole : {-2814749769LL, -2814749767LL, 2814749767LL, 2814749769LL}) {
+            f.Health(whole, 1);
+            f.Compare(true);
+        }
+    }
     std::mt19937_64 rng(303);
     f.Reset();
     for (int i = 0; i < 20000; ++i) {

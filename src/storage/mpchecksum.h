@@ -8,7 +8,7 @@
 // differ then see different checksums and cannot join each other. With none of those settings on
 // nothing is added, and the checksum is the game's own.
 //
-// The text is built from the ini: every key of [numeric_fixes] and [ai_fixes] with a value other
+// The text is built from the ini: every key of [numeric_fixes], [ai_fixes] and [galaxy] with a value other
 // than 0, sorted, except the keys known to change the display only. A key this file doesn't know
 // is counted, so a new fix is covered without a change here.
 //

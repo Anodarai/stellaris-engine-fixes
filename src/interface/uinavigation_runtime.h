@@ -260,7 +260,7 @@ inline void Cycle(Control* control, const void*) {
     auto* gui = Field<uint8_t*>(control->root, 0xb10);
     if (!gui || Field<uint8_t*>(gui, 0x300))
         return;
-    if (Field<uint8_t*>(idler, 0xdd0) || Field<uint8_t*>(idler, 0xdd8))
+    if (Field<uint8_t*>(idler, locations.activeFleetOrder) || Field<uint8_t*>(idler, locations.activeMegaAction))
         return;
 
     auto* local = reinterpret_cast<PtrMethod>(locations.observedCountry)(*locations.gameState);
@@ -374,12 +374,12 @@ inline void CreateArrow(const Locations& locations, Control& control, uint8_t* p
                                                      placement.windowSize);
     Method<PointerMethod>(gui, 0x98)(gui, button);
     Method<PointerMethod>(button, 0xf0)(button, workspace);
-    auto* tooltipHandler = Method<PtrMethod>(parent + 0x38, 0x228)(parent + 0x38);
-    Method<PointerMethod>(button, 0x220)(button, tooltipHandler);
+    auto* tooltipHandler = Method<PtrMethod>(parent + 0x38, guislots::Slot(guislots::kGetTooltipHandler))(parent + 0x38);
+    Method<PointerMethod>(button, guislots::Slot(guislots::kSetTooltipHandler))(button, tooltipHandler);
     const auto position = control.forward ? placement.next : placement.previous;
     Field<int32_t>(button, 0x2a0) = placement.orientation;
     Field<Point>(button, 0x1a8) = position;
-    Method<void (*)(uint8_t*, Point)>(button, 0x2b0)(button, position);
+    Method<void (*)(uint8_t*, Point)>(button, guislots::Slot(guislots::kMoveTo))(button, position);
     const auto shortcut = Text(control.forward ? "TAB" : "SHIFT+TAB");
     reinterpret_cast<void (*)(uint8_t*, const game::String*)>(locations.setShortcut)(button, &shortcut);
 

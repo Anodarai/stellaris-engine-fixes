@@ -42,17 +42,23 @@ int main(int argc, char** argv) {
         return 1;
     }
     auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 32768, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    using namespace numericpatterns;
+    auto& tables = l.tables;
+    bool is460 = tables.borealis;
+    size_t categorySize = is460 ? kAtomicCategoryRead460Size : kAtomicCategoryReadSize;
+    size_t readerSize = is460 ? kAtomicReadResource460Size : kAtomicReadResourceSize;
+    size_t storeSize = is460 ? kAtomicStore460Size : kAtomicStoreSize;
     auto category = l.boundaries[5].at;
-    memcpy(code, category, numericpatterns::kAtomicCategoryReadSize);
-    for (size_t off = 0; off + 4 <= numericpatterns::kAtomicCategoryReadSize; ++off)
+    memcpy(code, category, categorySize);
+    for (size_t off = 0; off + 4 <= categorySize; ++off)
         if (incomeatomic::Relative(category, off) == category) {
             int32_t rel = int32_t(-intptr_t(off) - 4);
             Set(code, off, rel);
         }
-    memcpy(code + 4096, l.tables.readResource, numericpatterns::kAtomicReadResourceSize);
+    memcpy(code + 4096, l.tables.readResource, readerSize);
     // The complete native store switch is copied, including its image-relative table.
     auto store = l.tables.store;
-    memcpy(code + 8192, store, numericpatterns::kAtomicStoreSize);
+    memcpy(code + 8192, store, storeSize);
     uint32_t tableRva = incomeatomic::Read<uint32_t>(store, 0x14);
     auto sourceTable = image.base + tableRva;
     Set(code + 8192, 0xc, int32_t(-0x10));
@@ -71,20 +77,20 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 3; ++i)
         categories[i] = {nullptr, values[i + 1].data(), 2, 2};
     Categorized table{{nullptr, values[0].data(), 2, 2}, nullptr, categories, 3, 3};
-    std::array<std::array<uint8_t, 0x140>, 3> definitions{};
+    std::array<std::array<uint8_t, 0x180>, 3> definitions{};
     uint8_t* children[2] = {definitions[1].data(), definitions[2].data()};
     uint8_t* definitionsList[3] = {definitions[0].data(), definitions[1].data(), definitions[2].data()};
     for (int i = 0; i < 3; ++i) {
         Set(definitions[i].data(), 8, i);
-        definitions[i][0x134] = i ? 1 : 0;
+        definitions[i][tables.categoryVisibility] = i ? 1 : 0;
     }
-    Set(definitions[0].data(), 0x80, children);
-    Set(definitions[0].data(), 0x8c, 2);
+    Set(definitions[0].data(), tables.categoryChildren, children);
+    Set(definitions[0].data(), tables.categoryChildCount, 2);
     std::array<uint8_t, 0x20> resource{};
-    Set(resource.data(), 0x18, 1);
-    std::array<uint8_t, 0x60> manager{};
-    Set(manager.data(), 0x50, definitionsList);
-    Set(manager.data(), 0x5c, 3);
+    Set(resource.data(), tables.resourceIndex, 1);
+    std::array<uint8_t, 0x80> manager{};
+    Set(manager.data(), tables.categoryList, definitionsList);
+    Set(manager.data(), tables.categoryCount, 3);
     auto managerPtr = manager.data(), nullCategory = definitions[0].data();
     l.tables.categoryManager = &managerPtr;
     l.tables.nullCategory = &nullCategory;
@@ -98,10 +104,10 @@ int main(int argc, char** argv) {
                 v = int64_t(rng() % 1000000000000ULL) - 500000000000LL;
         int64_t native = 0;
         reinterpret_cast<CategoryFn>(code)(object, &native, resource.data(), definitions[0].data());
-        Check(native == incomeatomic::Category(l.pass, object, 1, definitions[0].data()).Clamp(),
+        Check(native == incomeatomic::Category(tables, l.pass, object, 1, definitions[0].data()).Clamp(),
               "complete native recursive category parity");
         reinterpret_cast<CategoryFn>(code + 4096)(object, &native, resource.data(), nullptr);
-        Check(native == incomeatomic::ReadResource(l.pass, object, resource.data()).Clamp(),
+        Check(native == incomeatomic::ReadResource(tables, l.pass, object, resource.data()).Clamp(),
               "complete native unformatted resource parity");
         int64_t slot = 13, value = int64_t(rng());
         int mode = n % 8;
@@ -133,9 +139,9 @@ int main(int argc, char** argv) {
         l.pass.Add(&values[2][1], delta, old);
     values[3][1] = 0;
     l.pass.Set(&values[3][1], 31);
-    Check(incomeatomic::ReadResource(l.pass, object, resource.data()).Clamp() == 31,
+    Check(incomeatomic::ReadResource(tables, l.pass, object, resource.data()).Clamp() == 31,
           "resource read uses exact opposite category carries");
-    Check(incomeatomic::VisibleCategory(l.pass, object, 1, definitions[0].data(), 0, 0).Clamp() == 31,
+    Check(incomeatomic::VisibleCategory(tables, l.pass, object, 1, definitions[0].data(), 0, 0).Clamp() == 31,
           "collapsed tooltip category cancels oversized children");
     std::array<uint8_t, 0x28> tooltip{};
     for (uint8_t level : {uint8_t(0), uint8_t(1)}) {

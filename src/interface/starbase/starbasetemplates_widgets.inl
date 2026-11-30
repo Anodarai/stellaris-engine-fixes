@@ -13,7 +13,7 @@ void StarbasePlaceButton(uint8_t* button, const starbasetemplates::PanelRect& re
     Point position{rect.x, rect.y};
     // Only a CButtonStandard has these fields; its MoveTo is the one the patterns checked.
     if (g_buttonMoveTo &&
-        Field<uintptr_t*>(button, 0)[kButtonMoveToSlot / 8] == reinterpret_cast<uintptr_t>(g_buttonMoveTo)) {
+        Field<uintptr_t*>(button, 0)[guislots::Slot(kButtonMoveToSlot) / 8] == reinterpret_cast<uintptr_t>(g_buttonMoveTo)) {
         Field<int>(button, kButtonOrientation) = 0; // relative to the parent's upper left
         auto* type = Field<uint8_t*>(button, kButtonType);
         if (type && Field<uint8_t>(type, kButtonTypeCentred)) {
@@ -22,10 +22,10 @@ void StarbasePlaceButton(uint8_t* button, const starbasetemplates::PanelRect& re
         }
     }
     Field<Point>(button, kButtonBasePosition) = position; // SetWindowSize moves back to this
-    Method<void (*)(uint8_t*, Point)>(button, kButtonMoveToSlot)(button, position);
+    Method<void (*)(uint8_t*, Point)>(button, guislots::Slot(kButtonMoveToSlot))(button, position);
 }
 
-bool StarbaseButtonSize(uint8_t* button, uinavigation::Point& size);
+bool StarbaseButtonSize(uint8_t* button, uinavigation::Point& size, int limit = 256);
 
 // Gives a cloned button the icon of the module or building `definition`, through the game's
 // ApplyComponentToButton, and fits it into `box`, centred.
@@ -37,7 +37,7 @@ bool StarbaseSetIcon(uint8_t* button, uint8_t* definition, const starbasetemplat
     using namespace starbasetemplates;
     const auto& icons = g_starbaseIcons;
     if (!button || !icons.apply || !g_buttonMoveTo ||
-        Field<uintptr_t*>(button, 0)[kButtonMoveToSlot / 8] != reinterpret_cast<uintptr_t>(g_buttonMoveTo))
+        Field<uintptr_t*>(button, 0)[guislots::Slot(kButtonMoveToSlot) / 8] != reinterpret_cast<uintptr_t>(g_buttonMoveTo))
         return false;
     auto scale = [&](float value) { Method<void (*)(uint8_t*, float)>(button, icons.setScaleSlot)(button, value); };
     scale(1.0f);
@@ -57,7 +57,7 @@ bool StarbaseSetIcon(uint8_t* button, uint8_t* definition, const starbasetemplat
         position.y += shown.y / 2;
     }
     Field<Point>(button, kButtonBasePosition) = position;
-    Method<void (*)(uint8_t*, Point)>(button, kButtonMoveToSlot)(button, position);
+    Method<void (*)(uint8_t*, Point)>(button, guislots::Slot(kButtonMoveToSlot))(button, position);
     return true;
 }
 
@@ -91,7 +91,8 @@ void StarbaseRowIcon(int row, uint8_t* definition) {
 }
 
 // Clones `type` (a standard button) into the container window `parent`, as the game's own
-// GUI loader does, and routes its clicks to `control`. `name` must have static storage.
+// GUI loader does, and routes its clicks to `control`. An empty `rect` keeps the type's own
+// position, orientation and size. `name` must have static storage.
 uint8_t* StarbaseCreateButton(uint8_t* type, uint8_t* parent, uinavigation::Point window,
                               const starbasetemplates::PanelRect& rect, const char* name, const char* label,
                               StarbaseControl& control, uint8_t* view, uint8_t* root, int action,
@@ -110,7 +111,7 @@ uint8_t* StarbaseCreateButton(uint8_t* type, uint8_t* parent, uinavigation::Poin
         return nullptr;
     Method<PointerMethod>(gui, 0x98)(gui, button);
     Method<PointerMethod>(button, 0xf0)(button, workspace);
-    Method<PointerMethod>(button, 0x220)(button, Method<PtrMethod>(parent + 0x38, 0x228)(parent + 0x38));
+    Method<PointerMethod>(button, guislots::Slot(guislots::kSetTooltipHandler))(button, Method<PtrMethod>(parent + 0x38, guislots::Slot(guislots::kGetTooltipHandler))(parent + 0x38));
     if (beside) {
         // Same type, so same size and centring as `beside`: copy its orientation and original
         // position, `left` pixels further left. The factory got its window size.
@@ -118,10 +119,10 @@ uint8_t* StarbaseCreateButton(uint8_t* type, uint8_t* parent, uinavigation::Poin
         Point position = Field<Point>(beside, kButtonBasePosition);
         position.x -= left;
         Field<Point>(button, kButtonBasePosition) = position;
-        Method<void (*)(uint8_t*, Point)>(button, kButtonMoveToSlot)(button, position);
-    } else {
+        Method<void (*)(uint8_t*, Point)>(button, guislots::Slot(kButtonMoveToSlot))(button, position);
+    } else if (rect.w > 0 && rect.h > 0) {
         StarbasePlaceButton(button, rect);
-    }
+    } // else where and as large as its type says, as the game's loader places it
     auto key = Text(name);
     for (size_t offset : {size_t(0x660), size_t(0x630)})
         reinterpret_cast<void (*)(uint8_t*, int, uint8_t* const*)>(g_navigation.locations.insertButton)(
@@ -280,20 +281,20 @@ bool StarbaseIconButton(uint8_t* button) {
     if (!button || !g_buttonMoveTo || !g_buttonSetAlpha || !g_buttonSetModulate)
         return false;
     const auto* table = uinavigation::Field<uintptr_t*>(button, 0);
-    return table[kButtonMoveToSlot / 8] == reinterpret_cast<uintptr_t>(g_buttonMoveTo) &&
-           table[kButtonSetAlphaSlot / 8] == reinterpret_cast<uintptr_t>(g_buttonSetAlpha) &&
+    return table[guislots::Slot(kButtonMoveToSlot) / 8] == reinterpret_cast<uintptr_t>(g_buttonMoveTo) &&
+           table[guislots::Slot(kButtonSetAlphaSlot) / 8] == reinterpret_cast<uintptr_t>(g_buttonSetAlpha) &&
            table[kButtonSetModulateSlot / 8] == reinterpret_cast<uintptr_t>(g_buttonSetModulate);
 }
 
 // The button's sprite size (CButtonStandard::GetSize), once its vftable slot is the expected code.
-bool StarbaseButtonSize(uint8_t* button, uinavigation::Point& size) {
+bool StarbaseButtonSize(uint8_t* button, uinavigation::Point& size, int limit) {
     using namespace starbasetemplates;
-    auto* code = reinterpret_cast<const uint8_t*>(uinavigation::Field<uintptr_t*>(button, 0)[kButtonGetSizeSlot / 8]);
+    auto* code = reinterpret_cast<const uint8_t*>(uinavigation::Field<uintptr_t*>(button, 0)[guislots::Slot(kButtonGetSizeSlot) / 8]);
     uint8_t bytes[sizeof(kButtonGetSizeCode)];
     if (!CopyMemoryChecked(bytes, code, sizeof(bytes)) || memcmp(bytes, kButtonGetSizeCode, sizeof(bytes)) != 0)
         return false;
     reinterpret_cast<uinavigation::Point* (*)(uint8_t*, uinavigation::Point*)>(code)(button, &size);
-    return size.x > 0 && size.y > 0 && size.x <= 256 && size.y <= 256;
+    return size.x > 0 && size.y > 0 && size.x <= limit && size.y <= limit;
 }
 
 // The planet view's automation toggle (GFX_button_automation_small), the game's own automation
@@ -363,5 +364,5 @@ void AddAutoUpgradeIcon(uint8_t* root, uint8_t* view) {
     const auto noKey = Text("");
     reinterpret_cast<void (*)(uint8_t*, const game::String*)>(g_navigation.locations.setShortcut)(button, &noKey);
     // Our own tooltip (CGuiObject::SetTooltipHandler) instead of the parent's.
-    Method<PointerMethod>(button, 0x220)(button, reinterpret_cast<uint8_t*>(&g_autoUpgradeTooltip));
+    Method<PointerMethod>(button, guislots::Slot(guislots::kSetTooltipHandler))(button, reinterpret_cast<uint8_t*>(&g_autoUpgradeTooltip));
 }

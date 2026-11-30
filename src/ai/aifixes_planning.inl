@@ -1,6 +1,6 @@
 // Part of aifixes_runtime.inl: the fixes to what the AI builds and where its ships go (re/ai.md
-// sections 2.1, 2.5, 2.15-2.18). The build plan, items the weekly walk can't order, the survey
-// blacklist, idle colony and construction ships, and the expansion lists.
+// sections 2.1, 2.5, 2.15-2.18, 2.20). The build plan, items the weekly walk can't order, the survey
+// blacklist, unassigned military fleets, idle colony and construction ships, and the expansion lists.
 
 // ---- 2.1 The build plan --------------------------------------------------------------------
 //
@@ -181,6 +181,38 @@ void InstallSurveyBlacklistFix() {
         return;
     }
     Log(LogLevel::Info, "ai_survey_blacklist", "on; emptied every AI month instead of once a year");
+}
+
+// ---- 2.20 The weekly walk over unassigned military fleets ------------------------------------
+//
+// HandleNonAssignedMilitaryFleets walks all the country's fleets, civilian ones too. It leaves the
+// walk at the first fleet with no ships or no valid system: a science ship in an astral rift, a
+// fleet gone missing after an emergency FTL jump, a leftover empty fleet. The fleets after it are
+// not sent for repairs, merged with an adjacent fleet or added to a fleet group that week. The
+// fix points both exits at the loop's continue, so such a fleet is passed over.
+
+void InstallFleetWalkFix() {
+    int32_t rel[2];
+    for (int i = 0; i < 2; ++i) {
+        uint8_t* jump = g_ai.fleetWalkExits[i];
+        if (jump[0] != 0x0F || jump[1] != 0x84 || !Rel32(jump + 6, g_ai.fleetWalkContinue, &rel[i])) {
+            Log(LogLevel::Error, "ai_unassigned_fleets", "unexpected code; off");
+            return;
+        }
+    }
+    int32_t old0;
+    memcpy(&old0, g_ai.fleetWalkExits[0] + 2, 4);
+    if (!WriteCode(g_ai.fleetWalkExits[0] + 2, &rel[0], 4)) {
+        Log(LogLevel::Error, "ai_unassigned_fleets", "failed to patch; off");
+        return;
+    }
+    if (!WriteCode(g_ai.fleetWalkExits[1] + 2, &rel[1], 4)) {
+        WriteCode(g_ai.fleetWalkExits[0] + 2, &old0, 4);
+        Log(LogLevel::Error, "ai_unassigned_fleets", "failed to patch; off");
+        return;
+    }
+    Log(LogLevel::Info, "ai_unassigned_fleets",
+        "on; the weekly pass over unassigned fleets goes past fleets with no ships or no system");
 }
 
 // ---- 2.17, 2.18 Ships without work -----------------------------------------------------------

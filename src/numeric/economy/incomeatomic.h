@@ -25,6 +25,11 @@ struct Locations {
     uint8_t* readResource = nullptr;
     uint8_t** categoryManager = nullptr;
     uint8_t** nullCategory = nullptr;
+    size_t resourceIndex = 0x18, resourceList = 8, resourceCount = 0x14;
+    size_t categoryList = 0x50, categoryCount = 0x5c;
+    size_t categoryChildren = 0x80, categoryChildCount = 0x8c, categoryVisibility = 0x134;
+    size_t unavailable = 0;
+    bool borealis = false;
 };
 inline void TableRanges(uint8_t* table, std::vector<incomeaccumulator::Range>& ranges) {
     int count = Read<int>(table, 0x14);
@@ -66,11 +71,13 @@ inline void PlanDrain(const Locations& l, uint8_t* source, uint8_t* destination,
     auto output = Read<int64_t*>(array, 0);
     int outputCount = Read<int>(array, 12);
     auto manager = *l.resources;
-    auto resourceData = Read<uint8_t**>(manager, 8);
-    int resourceCount = Read<int>(manager, 0x14);
+    auto resourceData = Read<uint8_t**>(manager, l.resourceList);
+    int resourceCount = Read<int>(manager, l.resourceCount);
     for (int i = 0; i < count; ++i) {
         auto resource = i < resourceCount ? resourceData[i] : *l.nullResource;
-        int index = Read<int>(resource, 0x18);
+        if (l.unavailable && Read<uint8_t>(resource, l.unavailable))
+            resource = *l.nullResource;
+        int index = Read<int>(resource, l.resourceIndex);
         if (index < 0 || index >= outputCount)
             throw std::runtime_error("invalid atomic drain resource index");
         plan.push_back({input + i, output + index});
@@ -122,8 +129,8 @@ inline numeric::Sum ReadValue(incomeaccumulator::Pass& pass, uint8_t* table, int
         value.Add(InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(address), 0, 0));
     return value;
 }
-inline numeric::Sum ReadResource(incomeaccumulator::Pass& pass, uint8_t* table, uint8_t* resource) {
-    int index = Read<int>(resource, 0x18);
+inline numeric::Sum ReadResource(const Locations& l, incomeaccumulator::Pass& pass, uint8_t* table, uint8_t* resource) {
+    int index = Read<int>(resource, l.resourceIndex);
     auto value = ReadValue(pass, table, index);
     int count = Read<int>(table, 0x2c);
     if (count < 0)
@@ -133,50 +140,52 @@ inline numeric::Sum ReadResource(incomeaccumulator::Pass& pass, uint8_t* table, 
         value.Merge(ReadValue(pass, data + size_t(i) * 0x18, index));
     return value;
 }
-inline numeric::Sum Category(incomeaccumulator::Pass& pass, uint8_t* table, int index, uint8_t* category,
+inline numeric::Sum Category(const Locations& l, incomeaccumulator::Pass& pass, uint8_t* table, int index, uint8_t* category,
                              size_t depth = 0) {
     int count = Read<int>(table, 0x2c), id = Read<int>(category, 8);
     if (count < 0 || id < 0 || id >= count || depth > size_t(count))
         throw std::runtime_error("invalid economic category tree");
     auto value = ReadValue(pass, Read<uint8_t*>(table, 0x20) + size_t(id) * 0x18, index);
-    int children = Read<int>(category, 0x8c);
+    int children = Read<int>(category, l.categoryChildCount);
     if (children < 0)
         throw std::runtime_error("invalid category child count");
-    auto data = Read<uint8_t**>(category, 0x80);
+    auto data = Read<uint8_t**>(category, l.categoryChildren);
     for (int i = 0; i < children; ++i)
-        value.Merge(Category(pass, table, index, data[i], depth + 1));
+        value.Merge(Category(l, pass, table, index, data[i], depth + 1));
     return value;
 }
-inline numeric::Sum VisibleCategory(incomeaccumulator::Pass& pass, uint8_t* table, int index, uint8_t* category,
+inline numeric::Sum VisibleCategory(const Locations& l, incomeaccumulator::Pass& pass, uint8_t* table, int index, uint8_t* category,
                                     int ordinal, uint8_t level) {
     int count = Read<int>(table, 0x2c);
     if (ordinal < 0 || ordinal >= count)
         throw std::runtime_error("invalid visible category index");
     auto value = ReadValue(pass, Read<uint8_t*>(table, 0x20) + size_t(ordinal) * 0x18, index);
-    int children = Read<int>(category, 0x8c);
+    int children = Read<int>(category, l.categoryChildCount);
     if (children < 0)
         throw std::runtime_error("invalid visible category children");
-    auto data = Read<uint8_t**>(category, 0x80);
+    auto data = Read<uint8_t**>(category, l.categoryChildren);
     for (int i = 0; i < children; ++i)
-        if (Read<uint8_t>(data[i], 0x134) > level)
-            value.Merge(Category(pass, table, index, data[i]));
+        if (Read<uint8_t>(data[i], l.categoryVisibility) > level)
+            value.Merge(Category(l, pass, table, index, data[i]));
     return value;
 }
 inline numeric::Sum FormattedResource(const Locations& l, incomeaccumulator::Pass& pass, uint8_t* table,
                                       uint8_t* resource, uint8_t* tooltip) {
-    int index = Read<int>(resource, 0x18);
+    int index = Read<int>(resource, l.resourceIndex);
     auto total = ReadValue(pass, table, index);
     int count = Read<int>(table, 0x2c);
     if (count < 0)
         throw std::runtime_error("invalid formatted category count");
     auto manager = *l.categoryManager;
-    auto categories = Read<uint8_t**>(manager, 0x50);
-    int available = Read<int>(manager, 0x5c);
+    auto categories = Read<uint8_t**>(manager, l.categoryList);
+    int available = Read<int>(manager, l.categoryCount);
     uint8_t level = Read<uint8_t>(tooltip, 0x21);
     for (int i = 0; i < count; ++i) {
         auto category = i < available ? categories[i] : *l.nullCategory;
-        if (Read<uint8_t>(category, 0x134) <= level)
-            total.Merge(VisibleCategory(pass, table, index, category, i, level));
+        if (l.unavailable && Read<uint8_t>(category, l.unavailable))
+            category = *l.nullCategory;
+        if (Read<uint8_t>(category, l.categoryVisibility) <= level)
+            total.Merge(VisibleCategory(l, pass, table, index, category, i, level));
     }
     return total;
 }
@@ -184,44 +193,84 @@ inline uint8_t* Relative(uint8_t* p, size_t offset) {
     return locate::RelTarget(p + offset, p + offset + 4);
 }
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
-    l.roots[0] = locate::FindOne(image, "income table pass", numericpatterns::kIncomePassTables, error);
-    l.roots[1] = locate::FindOne(image, "income budget pass", numericpatterns::kIncomePassBudget, error);
-    l.graph = locate::FindOne(image, "joined economic graph", numericpatterns::kIncomeExecuteGraph, error);
-    l.add = locate::FindOne(image, "atomic resource table add", numericpatterns::kAtomicAddTable, error);
-    l.drain = locate::FindOne(image, "atomic resource table drain", numericpatterns::kAtomicDrain, error);
+    using namespace numericpatterns;
+    auto legacy = locate::FindInCode(image, kIncomePassTables, 2);
+    auto current = locate::FindInCode(image, kIncomePassTables460, 2);
+    if (legacy.size() + current.size() != 1) {
+        error = legacy.empty() && current.empty() ? "income table pass: not found" : "income table pass: ambiguous";
+        return false;
+    }
+    const bool is460 = !current.empty();
+    l.borealis = is460;
+    l.roots[0] = is460 ? current.front() : legacy.front();
+    l.roots[1] = locate::FindOne(image, "income budget pass", is460 ? kIncomePassBudget460 : kIncomePassBudget, error);
+    l.graph = locate::FindOne(image, "joined economic graph", kIncomeExecuteGraph, error);
+    l.add = locate::FindOne(image, "atomic resource table add", kAtomicAddTable, error);
+    l.drain = locate::FindOne(image, "atomic resource table drain", is460 ? kAtomicDrain460 : kAtomicDrain, error);
     l.categorizedDrain =
-        locate::FindOne(image, "atomic categorized drain", numericpatterns::kAtomicCategorizedDrain, error);
-    l.store = locate::FindOne(image, "atomic resource store", numericpatterns::kAtomicStore, error);
-    l.readResource = locate::FindOne(image, "atomic resource read", numericpatterns::kAtomicReadResource, error);
+        locate::FindOne(image, "atomic categorized drain", is460 ? kAtomicCategorizedDrain460 : kAtomicCategorizedDrain, error);
+    l.store = locate::FindOne(image, "atomic resource store", is460 ? kAtomicStore460 : kAtomicStore, error);
+    l.readResource = locate::FindOne(image, "atomic resource read", is460 ? kAtomicReadResource460 : kAtomicReadResource, error);
     if (!l.roots[0] || !l.roots[1] || !l.graph || !l.add || !l.drain || !l.categorizedDrain || !l.store ||
         !l.readResource)
         return false;
     l.categoryManager = reinterpret_cast<uint8_t**>(Relative(l.readResource, 0x353));
-    l.nullCategory = reinterpret_cast<uint8_t**>(Relative(l.readResource, 0x369));
-    l.getters[0] = Relative(l.roots[0], 0x35);
-    l.getters[1] = Relative(l.roots[0], 0x45);
-    for (int i = 0; i < 2; ++i) {
-        if (!locate::MatchAt(l.getters[i], locate::Parse(numericpatterns::kIncomeTablesGetter))) {
-            error = "economic table getter cross-check failed";
+    l.nullCategory = reinterpret_cast<uint8_t**>(Relative(l.readResource, is460 ? 0x371 : 0x369));
+    if (is460) {
+        auto sizeTables = locate::FindOne(image, "economic table sizing", kIncomeTablesSize460, error);
+        l.tables[0] = Relative(l.roots[0], 0x37);
+        l.tables[1] = Relative(l.roots[0], 0x43);
+        if (!sizeTables || l.tables[0] == l.tables[1] ||
+            Relative(l.roots[1], 0x3e) != l.tables[0] || Relative(l.roots[1], 0x4a) != l.tables[1] ||
+            Relative(l.roots[0], 0x3c) != sizeTables || Relative(l.roots[0], 0x48) != sizeTables ||
+            Relative(l.roots[1], 0x43) != sizeTables || Relative(l.roots[1], 0x4f) != sizeTables) {
+            error = "economic table sizing calls or arrays disagree";
             return false;
         }
-        l.tables[i] = Relative(l.getters[i], 0x23);
-        if (Relative(l.getters[i], 0x2f) != l.tables[i]) {
-            error = "economic array getter globals disagree";
+        l.resourceList = l.drain[0x35];
+        l.resourceCount = l.drain[0x2f];
+        l.unavailable = l.drain[0x3c];
+        l.resourceIndex = l.drain[0x60];
+        l.categoryList = l.readResource[0x35f];
+        l.categoryCount = l.readResource[0x359];
+        l.categoryVisibility = locate::Disp32(l.readResource + 0x37f);
+        l.categoryChildren = locate::Disp32(l.readResource + 0x3c3);
+        l.categoryChildCount = locate::Disp32(l.readResource + 0x39e);
+        if (Relative(l.categorizedDrain, 0xdc) != l.drain || l.readResource[0x391] != l.resourceIndex ||
+            l.readResource[0x36a] != l.unavailable) {
+            error = "economic drain and resource reader layouts disagree";
+            return false;
+        }
+    } else {
+        l.getters[0] = Relative(l.roots[0], 0x35);
+        l.getters[1] = Relative(l.roots[0], 0x45);
+        for (int i = 0; i < 2; ++i) {
+            if (!locate::MatchAt(l.getters[i], locate::Parse(kIncomeTablesGetter))) {
+                error = "economic table getter cross-check failed";
+                return false;
+            }
+            l.tables[i] = Relative(l.getters[i], 0x23);
+            if (Relative(l.getters[i], 0x2f) != l.tables[i]) {
+                error = "economic array getter globals disagree";
+                return false;
+            }
+        }
+        if (Relative(l.roots[1], 0x3b) != l.getters[0] || Relative(l.roots[1], 0x47) != l.getters[1]) {
+            error = "economic pass getter cross-check failed";
             return false;
         }
     }
-    l.jobs[0] = reinterpret_cast<uint8_t**>(Relative(l.roots[0], 0xe1));
-    l.jobs[1] = reinterpret_cast<uint8_t**>(Relative(l.roots[1], 0xdf));
-    if (Relative(l.roots[1], 0x3b) != l.getters[0] || Relative(l.roots[1], 0x47) != l.getters[1] ||
-        Relative(l.roots[0], 0xe6) != l.graph || Relative(l.roots[1], 0xe4) != l.graph) {
-        error = "economic pass graph/getter cross-check failed";
+    l.jobs[0] = reinterpret_cast<uint8_t**>(Relative(l.roots[0], is460 ? 0xd0 : 0xe1));
+    l.jobs[1] = reinterpret_cast<uint8_t**>(Relative(l.roots[1], is460 ? 0xde : 0xdf));
+    if (Relative(l.roots[0], is460 ? 0xd5 : 0xe6) != l.graph ||
+        Relative(l.roots[1], is460 ? 0xe3 : 0xe4) != l.graph) {
+        error = "economic pass graph cross-check failed";
         return false;
     }
-    l.resources = reinterpret_cast<uint8_t**>(Relative(l.drain, 0x23));
-    l.nullResource = reinterpret_cast<uint8_t**>(Relative(l.drain, 0x3a));
+    l.resources = reinterpret_cast<uint8_t**>(Relative(l.drain, is460 ? 0x28 : 0x23));
+    l.nullResource = reinterpret_cast<uint8_t**>(Relative(l.drain, is460 ? 0x43 : 0x3a));
     if (Relative(l.categorizedDrain, 0x63) != reinterpret_cast<uint8_t*>(l.resources) ||
-        Relative(l.categorizedDrain, 0x7a) != reinterpret_cast<uint8_t*>(l.nullResource)) {
+        Relative(l.categorizedDrain, is460 ? 0x7e : 0x7a) != reinterpret_cast<uint8_t*>(l.nullResource)) {
         error = "economic drain resource globals disagree";
         return false;
     }

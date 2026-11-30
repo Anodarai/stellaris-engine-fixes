@@ -344,12 +344,13 @@ constexpr char kStartSend[] =
 constexpr size_t kStartSendStolenBytes = 16;
 // CGameSetup::StartSyncPlayers: its first 15 bytes (three `mov [rsp+N], reg`) are moved by the hook.
 //   +69 mov rcx,[g_CurrentIdler]  +84 mov rcx,[rcx+app]  +94 call [rax+AccessSession]  +105 cmp
-//   dword [rsi+type],6  +111 mov dword [rsi+type],9  +118 mov ecx,0x28  +123 call operator new
+//   dword [rsi+type],6  +111 mov dword [rsi+type],9  +118 mov ecx,0x28  +123 call operator new.
+// 4.6.0 keeps the session in rdi instead of rsi (and a global in esi): those register bytes are masked.
 constexpr char kStartSync[] =
     "48 89 5C 24 08 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 81 EC ?? ?? ?? ?? 48 8B E9 48 8B 0D ?? ?? ?? ?? "
-    "48 8B 01 FF 50 38 8B 1D ?? ?? ?? ?? 8B 3D ?? ?? ?? ?? 83 3D ?? ?? ?? ?? FF 0F 4F 1D ?? ?? ?? ?? "
-    "48 8B 0D ?? ?? ?? ?? 45 33 F6 48 85 C9 74 12 48 8B 89 ?? ?? ?? ?? 48 8B 01 FF 50 ?? 48 8B F0 EB 03 49 8B F6 "
-    "83 7E 58 06 75 07 C7 46 58 09 00 00 00 B9 28 00 00 00 E8";
+    "48 8B 01 FF 50 38 8B 1D ?? ?? ?? ?? 8B ?? ?? ?? ?? ?? 83 3D ?? ?? ?? ?? FF 0F 4F 1D ?? ?? ?? ?? "
+    "48 8B 0D ?? ?? ?? ?? 45 33 F6 48 85 C9 74 12 48 8B 89 ?? ?? ?? ?? 48 8B 01 FF 50 ?? 48 8B ?? EB 03 49 8B ?? "
+    "83 ?? 58 06 75 07 C7 ?? 58 09 00 00 00 B9 28 00 00 00 E8";
 constexpr size_t kStartSyncStolenBytes = 15;
 constexpr char kSessionInit[] = "48 89 5C 24 10 48 89 6C 24 18 56 57 41 56 48 83 EC 20 48 8D 99 ?? ?? ?? ?? "
                                 "45 8B F1 83 7B 14 64 41 8B F0 48 8B EA 48 8B F9";

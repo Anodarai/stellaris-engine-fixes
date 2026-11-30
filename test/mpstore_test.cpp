@@ -194,7 +194,8 @@ int main(int argc, char** argv) {
               "session init stolen bytes are position independent");
         // The same in every build so far; a change means the game's classes changed.
         Check(loc.chatText == 0x20, "CChatCommand: the text is at +0x20");
-        Check(loc.hostFlag == 0x9a8, "CSession: the host flag is at +0x9a8");
+        // 4.6.0's CSession grew by 0x60 before it (CSession::Post: cmp byte [rcx+0xa08],0).
+        Check(loc.hostFlag == 0x9a8 || loc.hostFlag == 0xa08, "CSession: the host flag is at +0x9a8 (4.6.0 +0xa08)");
         Check(loc.idlerApp == 0x140 && loc.appSessionSlot == 0x70 && loc.sessionType == 0x58,
               "the session is the idler's +0x140, vtable +0x70; its type at +0x58");
         // The bytes the hooks move.

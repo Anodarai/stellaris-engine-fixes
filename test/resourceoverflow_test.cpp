@@ -150,6 +150,9 @@ void CheckBuild(const char* path) {
     locate::Image fake;
     fake.code.push_back({duplicate, duplicate + sizeof(duplicate)});
     Check(resourceoverflow::Locate(fake, error) == nullptr, "ambiguous pattern rejected");
+    // An image containing a match for each build family is ambiguous as well.
+    duplicate[resourceoverflow::kSize + 88] ^= 0x10;
+    Check(resourceoverflow::Locate(fake, error) == nullptr, "mixed build-family patterns rejected");
     fake.code[0].end = duplicate + resourceoverflow::kSize;
     Check(resourceoverflow::Locate(fake, error) == duplicate, "single synthetic pattern accepted");
     duplicate[resourceoverflow::kStockpileNarrow + 1] ^= 1;

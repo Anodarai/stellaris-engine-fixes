@@ -30,7 +30,8 @@ void InstallDiplomacyArithmetic(HMODULE self, const locate::Image& img) {
         return;
     }
     BlockInstall blocks;
-    blocks.AddAll(g_diplomacyOverflow.blocks);
+    for (size_t i = 0; i < g_diplomacyOverflow.blockCount; ++i)
+        blocks.Add(g_diplomacyOverflow.blocks[i]);
     if (!blocks.Prepare()) {
         Log(LogLevel::Error, "diplomatic_arithmetic", "cannot prepare stubs; off");
         return;
@@ -59,7 +60,7 @@ void InstallDiplomaticDisplay(HMODULE self, const locate::Image& image) {
         return;
     std::string error;
     if (!g_diplomacyOverflow.functions[0] || !g_diplomacyOverflow.functions[1] ||
-        !diplodisplay::Locate(image, g_diploDisplay, error, g_diplomacyOverflow.functions)) {
+        !diplodisplay::Locate(image, g_diploDisplay, error, g_diplomacyOverflow.functions, g_diplomacyOverflow.borealis)) {
         Log(LogLevel::Error, "diplomatic_display", "%s; off", error.c_str());
         return;
     }
@@ -125,6 +126,10 @@ countrytotals::Locations g_countryTotals;
 
 void InstallCountryTotals(HMODULE self, const locate::Image& img) {
     bool fleet = NumericFix(self, "fleet_power_arithmetic");
+    if (fleet && !g_originalHealthPower) {
+        Log(LogLevel::Error, "country_totals", "fleet totals off: fleet-power arithmetic did not install");
+        fleet = false;
+    }
     bool population = DiplomacyPartWanted(self, "country_totals");
     if (!fleet && !population)
         return;

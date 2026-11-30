@@ -24,8 +24,10 @@ inline uint8_t* Relative(uint8_t* p, size_t off) {
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
     if (!fleetoverflow::Locate(image, l.fleet, error))
         return false;
-    const char* patterns[] = {numericpatterns::kHull, numericpatterns::kMaxHull, numericpatterns::kArmor,
-                              numericpatterns::kShield};
+    using namespace numericpatterns;
+    const char* legacy[] = {kHull, kMaxHull, kArmor, kShield};
+    const char* current[] = {kHull460, kMaxHull460, kArmor460, kShield460};
+    const auto& patterns = l.fleet.boundedHealthConversion ? current : legacy;
     for (int i = 0; i < 4; ++i)
         if (!(l.functions[i] = locate::FindOne(image, "fleet points", patterns[i], error)))
             return false;

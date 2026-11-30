@@ -25,7 +25,7 @@ void InstallMpChecksum(HMODULE self, const locate::Image& img) {
         return; // without an ini every result-changing setting is off
     std::vector<mpchecksum::Setting> settings;
     std::vector<char> entries(32768);
-    for (const char* section : {"numeric_fixes", "ai_fixes"}) {
+    for (const char* section : {"numeric_fixes", "ai_fixes", "galaxy"}) {
         DWORD n = GetPrivateProfileSectionA(section, entries.data(), static_cast<DWORD>(entries.size()), ini.c_str());
         if (n >= entries.size() - 2) {
             Log(LogLevel::Error, "multiplayer", "[%s] is too long to read; its settings are not in the game's checksum",

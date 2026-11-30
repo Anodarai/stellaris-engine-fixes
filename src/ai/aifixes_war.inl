@@ -177,7 +177,7 @@ int64_t* WarPlanScoreHook(void* minister, int64_t* score, const uint8_t* relatio
     using InitAction = void (*)(void*, const uint8_t*, const uint8_t*);
     using IsPossible = bool (*)(void*, void*);
     using DeleteAction = void (*)(void*, unsigned);
-    auto action = reinterpret_cast<CreateAction>(g_aiWarGuard.createEmptyAction)(aiwarguard::kDeclareWar);
+    auto action = reinterpret_cast<CreateAction>(g_aiWarGuard.createEmptyAction)(g_aiWarGuard.declareWar);
     if (!action)
         return result;
     reinterpret_cast<InitAction>(g_aiWarGuard.initAction)(action, attacker, defender);

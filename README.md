@@ -8,8 +8,12 @@ and offers optional AI and numeric overflow fixes. The DLL modifies the running 
 without changing the original executable on disk.
 
 **Multiplayer has not been tested at all, and all other functionality has had only limited
-testing.** Offline compatibility checks cover Steam and GOG builds 4.5.2 through 4.5.4, but
+testing.** Offline compatibility checks cover Steam and GOG builds 4.5.2 through 4.6.0, but
 those checks do not establish that every feature works correctly during gameplay.
+
+The DLL checks the SHA-256 of `stellaris.exe` at startup. On a build it does not list, such as
+a game update newer than the release, it installs no patches, shows a notice and lets the game
+run unmodified until a release that supports that build is installed.
 
 Download the [latest release](https://github.com/Anodarai/stellaris-engine-fixes/releases/latest)
 to get the DLL, its configuration file and the optional launcher mods described below.
@@ -41,7 +45,10 @@ to get the DLL, its configuration file and the optional launcher mods described 
   whether a shipyard can be used for automatic fleet reinforcement on the Shipyard tab. Both
   features are available in single player.
 - **Ship design library:** Save the open design to a library shared across campaigns. Loading it
-  starts a new design and reports parts that are missing or unavailable to your empire.
+  starts a new design and reports parts that are missing or unavailable to your empire. The
+  **Design Library** button sits in the empty space under the designer's stats, and the panel
+  opens beside the designer. The optional [Ship Design Library UI](#ship-design-library-ui)
+  restyles it and can move both for another UI mod.
 
 Templates, build plans and library data use the `sefdata` stores.
 
@@ -62,6 +69,10 @@ These features are enabled by default and are intended to preserve the simulatio
 - **Replacement memory allocator:** uses mimalloc for the game's memory allocations, with
   additional memory options available in the configuration reference.
 
+Two more options are off by default: `batch_sidebar_layout` lays out the left sidebar once per
+rebuild, and the `[headless]` section runs a loaded game without drawing it, for benchmarks
+and long unattended runs rather than for play.
+
 ### Optional AI fixes
 
 AI fixes are **disabled by default** because they change how AI empires play. They cover:
@@ -72,6 +83,8 @@ AI fixes are **disabled by default** because they change how AI empires play. Th
 - More frequent expansion and survey updates, and handling colony or construction ships that
   have been idle for a long time.
 - Consistent scheduling of AI updates and restoring the AI's saved random-number stream.
+- Reaching every idle military fleet in the AI's weekly pass, which the game stops at the first
+  fleet with no ships or no system.
 
 ### Optional numeric fixes
 
@@ -80,6 +93,17 @@ stockpiles, income, diplomatic weight, military power and fleet or ship statisti
 intended for extreme values, such as those reached in heavily modded games, and can change
 simulation results where the original calculations overflow. A separate option fixes the
 display of very large military-power values.
+
+### Optional galaxy fixes
+
+Galaxy fixes are **disabled by default**, change simulation results and enter the settings
+checksum. They matter in games where scripts create systems during play, as Gigastructures does:
+
+- **Clear hyperlanes for spawned systems:** a system created by `spawn_system` connects to the
+  nearest possible system whose lane crosses no other lane and passes no other system.
+- **Faster hyperlane distances:** when the galaxy has only grown, the table of distances between
+  every two systems is brought up to date instead of rebuilt, which takes about a second at
+  1,000 systems for each spawned system.
 
 ### Support for other mods
 
@@ -100,13 +124,16 @@ its effect, and the [developer guide](docs/development.md) for implementation an
    If updating, back up your existing `stellaris-engine-fixes.ini` before replacing any files.
 2. Extract `winmm.dll` and `stellaris-engine-fixes.ini` into the game installation folder,
    beside `stellaris.exe`. In Steam, use **Manage → Browse local files** to find that folder.
+   Also extract `sef-updater.exe` there if you want [automatic updates](#automatic-updates).
 3. Launch the game normally. The DLL loads automatically and writes
    `stellaris-engine-fixes.log` beside itself; the log reports which features were installed
    and any problems encountered.
 
-When updating, apply your chosen settings from the backup to the new INI so that new options
-are available. The optional mods in the ZIP's `mods` folder are installed
-separately through the launcher, as described under [Included mods](#included-mods).
+When updating by hand, apply your chosen settings from the backup to the new INI so that new
+options are available; the updater does this for you. The optional mods in the ZIP's `mods`
+folder are installed separately through the launcher, as described under
+[Included mods](#included-mods). Copy an installed launcher mod again when you update, because
+an older copy keeps its older layout.
 
 ### Configure
 
@@ -124,13 +151,23 @@ Gameplay-changing options are included in the game's checksum by default. Multip
 been tested, and achievement compatibility has not been verified; the configuration reference
 explains the relevant settings and restrictions.
 
+### Automatic updates
+
+From 0.4.0 the ZIP includes `sef-updater.exe`. Extract it beside `winmm.dll` to have the DLL
+check for a newer release at startup. The updater only offers a release that lists your exact
+game build, asks before downloading, and installs after you exit Stellaris normally: it replaces
+`winmm.dll` and adds new settings to your INI while keeping the values you set. It does not
+update the launcher mods. Set `check_on_startup=0` in `[updates]` to turn the check off, or
+leave the updater out.
+
 ### Troubleshoot or uninstall
 
 If a feature is unavailable, check `stellaris-engine-fixes.log` for warnings and errors. The
 log is rewritten at each launch, so copy it before restarting when reporting a problem, along
 with your game version, store and configuration.
 
-To uninstall, close the game and delete `winmm.dll` from the game folder. You can keep the INI,
+To uninstall, close the game and delete `winmm.dll` (and `sef-updater.exe`, if installed) from
+the game folder. You can keep the INI,
 log and `sefdata` folder if you want to retain settings or stored mod data. Remove any optional
 launcher mods separately if you no longer want to use them.
 
@@ -146,9 +183,10 @@ and a Windows SDK. From the repository root, run:
 .\build.bat
 ```
 
-The script finds the installed build tools automatically and creates `winmm.dll` and
-`stellaris-engine-fixes.ini` in `build\winmm\`. Copy those two files into the game folder as
-described above. It also builds the test programs.
+The script finds the installed build tools automatically and creates `winmm.dll`,
+`stellaris-engine-fixes.ini` and `sef-updater.exe` in `build\winmm\`. Copy them into the game
+folder as described above. It also builds the test programs. `package-release.ps1` builds and
+writes the release ZIP and its list of supported game builds.
 
 For offline validation against your game executable, see the [developer guide](docs/development.md).
 The validation runner additionally requires Python 3.10 or later.
@@ -167,8 +205,9 @@ unclaimed. This is a normal defines mod and can be used without the DLL.
 ### Gigastructures: My Preset
 
 [Gigastructures: My Preset](mods/sef_giga_user_preset) adds a **Save Settings as My Preset** edict
-that records your current Gigastructural Engineering settings. During a later game's initial Gigastructures setup, choose **Presets → User Preset →
-Enable Preset** to load them. Saving a preset again replaces the previous one.
+that records your current Gigastructural Engineering settings. In a later game, choose the **My
+Preset** card on Gigastructures' opening configuration screen, or **Presets → User Preset →
+Enable Preset**, to load them. Saving a preset again replaces the previous one.
 
 It requires Gigastructural Engineering, this DLL and `[script_storage] enabled=1`, and should
 load after Gigastructural Engineering in the launcher. Preset loading is available in single
@@ -177,7 +216,7 @@ player only because replaying stored script is disabled in multiplayer.
 ### Starbase Templates UI
 
 [Starbase Templates: Styled Panel (stellaris-engine-fixes)](mods/sef_starbase_templates_ui)
-is an optional launcher mod for Stellaris 4.5. It gives the template list, editor and component
+is an optional launcher mod. It gives the template list, editor and component
 picker a dark backdrop, a highlighted **Apply** button, left-aligned rows with a tinted
 selection, and frameless page and status labels. It uses Stellaris sprites, so changes another
 UI mod makes to those sprites can also appear in this panel.
@@ -192,6 +231,19 @@ found the skin, look for `panel look: content mod, 7 of 7 button types` under
 `starbase_templates` in `stellaris-engine-fixes.log`. The launcher mod only ships GUI
 definitions. In-game validation of the styled panel is pending.
 
+### Ship Design Library UI
+
+[Ship Design Library: Styled Panel (stellaris-engine-fixes)](mods/sef_ship_design_library_ui)
+gives the ship design library buttons in the game's 16-point font and framed, left-aligned rows.
+It also decides where the **Design Library** button and the panel go: the `toggle` and
+`background` button types in its `.gui` file are placed by their own `position`, `Orientation`
+and `size`, relative to the ship designer window. To fit another UI mod that rearranges the
+designer, change those numbers; the comments in the file explain them.
+
+Without the launcher mod the panel uses vanilla buttons and a solid backdrop. To check what the
+DLL used, look for the `panel look` and `in the …x… designer: button at …` lines under
+`ship_design_library` in `stellaris-engine-fixes.log`.
+
 ### Install an included mod
 
 1. Copy the chosen mod folder from the ZIP's `mods` folder into
@@ -204,7 +256,8 @@ definitions. In-game validation of the styled panel is pending.
    path="mod/sef_starbase_templates_ui"
    ```
 
-   For the other mods, use the matching folder name, `sef_ai_expansion` or `sef_giga_user_preset`.
+   For the other mods, use the matching folder name: `sef_ship_design_library_ui`,
+   `sef_ai_expansion` or `sef_giga_user_preset`.
    Leave the original `descriptor.mod` inside the mod folder in place.
 4. Restart the launcher, add the mod to your playset and enable it. For the preset mod, also
    enable Gigastructural Engineering and place the preset mod after it.

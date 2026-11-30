@@ -1,0 +1,24 @@
+# Extend Gigastructures' Reset button to reapply the opening saved preset.
+giga_menu_reset = {
+	potential = { exists = from }
+	allow = { hidden_trigger = { NOT = { has_global_flag = giga_game_started } } }
+	effect = {
+		hidden_effect = {
+			switch = {
+				trigger = has_global_flag
+				giga_vanilla_plus_preset_selected = {
+					giga_preset_vanilla_plus = yes
+				}
+				giga_gigas_experience_preset_selected = {
+					giga_preset_gigas_experience = yes
+				}
+				giga_arcade_preset_selected = {
+					giga_preset_arcade = yes
+				}
+				sef_giga_user_preset_selected = {
+					from = { country_event = { id = giga_preset.1 } }
+				}
+			}
+		}
+	}
+}

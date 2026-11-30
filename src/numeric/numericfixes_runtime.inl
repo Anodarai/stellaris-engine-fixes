@@ -113,7 +113,8 @@ bool g_fixedConversionInstalled = false;
 
 // `required`: diplomatic_weight_arithmetic needs the conversion whatever its own setting says.
 bool InstallFixedPointConversion(HMODULE self, const locate::Image& img, bool required = false) {
-    if (g_fixedConversionInstalled)
+    static bool nativeBounded = false;
+    if (g_fixedConversionInstalled || nativeBounded)
         return true;
     if (!required && !NumericFix(self, "fixed_point_conversion")) {
         Log(LogLevel::Info, "fixed_point_conversion", "off (fixed_point_conversion=0)");
@@ -122,6 +123,11 @@ bool InstallFixedPointConversion(HMODULE self, const locate::Image& img, bool re
     fixedpointoverflow::Locations loc{};
     std::string error;
     if (!fixedpointoverflow::Locate(img, loc, error)) {
+        if (fixedpointoverflow::LocateBoundedConversion(img)) {
+            nativeBounded = true;
+            Log(LogLevel::Info, "fixed_point_conversion", "native whole-unit conversion is already bounded");
+            return true;
+        }
         Log(LogLevel::Error, "fixed_point_conversion", "%s; off", error.c_str());
         return false;
     }
@@ -142,6 +148,7 @@ bool InstallFixedPointConversion(HMODULE self, const locate::Image& img, bool re
     if (protectedCount == 3) {
         for (int i = 0; i < 3; ++i) {
             memcpy(sites[i], patches[i], sizes[i]);
+            AuditWrite(sites[i], sizes[i]);
             FlushInstructionCache(GetCurrentProcess(), sites[i], sizes[i]);
         }
     }

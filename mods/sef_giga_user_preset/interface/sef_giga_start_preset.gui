@@ -1,0 +1,194 @@
+guiTypes = {
+	# The stock picker anchors its option list at x=440 in an 880 px window.
+	# Four 200 px cards and three 12 px gaps fit around that anchor.
+	@card_width = 200
+	@card_height = 470
+	@card_y = 150
+	@card_icon_y = 230
+	@card_desc_y = 425
+
+	containerWindowType = {
+		name = "sef_giga_main_preset_menu_vanilla_plus"
+		size = { width = 0 height = 0 }
+
+		buttonType = {
+			name = "option_background"
+			position = { x = -418 y = @card_y }
+			size = { x = @card_width y = @card_height }
+			quadTextureSprite = GFX_giga_vanilla_plus_preset_bg
+			alwaysTransparent = yes
+		}
+
+		iconType = {
+			name = "option_icon"
+			position = { x = -371 y = @card_icon_y }
+			quadTextureSprite = GFX_giga_vanilla_plus_preset_icon
+			alwaysTransparent = yes
+		}
+
+		buttonType = {
+			name = "option_button"
+			position = { x = -418 y = @card_y }
+			size = { x = @card_width y = @card_height }
+			spriteType = GFX_giga_menu_preset_option
+			font = "malgun_goth_24"
+			format = center
+			text = "OPTION_TEXT"
+		}
+
+		OverlappingElementsBoxType = {
+			name = "trigger_icons"
+			position = { x = 0 y = 10 }
+			size = { x = 65 y = 28 }
+		}
+
+		instantTextboxType = {
+			name = "option_desc"
+			position = { x = -408 y = @card_desc_y }
+			maxWidth = @[ card_width - 20 ]
+			maxHeight = @[ card_height - ( card_desc_y - card_y ) - 20 ]
+			text = giga_vanilla_plus_preset_text
+			font = cg_16b
+			format = center
+			fixedSize = yes
+			alwaysTransparent = yes
+		}
+	}
+
+	containerWindowType = {
+		name = "sef_giga_main_preset_menu_gigas_experience"
+		size = { width = 0 height = 0 }
+
+		buttonType = {
+			name = "option_background"
+			position = { x = -206 y = @card_y }
+			size = { x = @card_width y = @card_height }
+			quadTextureSprite = GFX_giga_gigas_experience_preset_bg
+			alwaysTransparent = yes
+		}
+
+		iconType = {
+			name = "option_icon"
+			position = { x = -159 y = @card_icon_y }
+			quadTextureSprite = GFX_giga_gigas_experience_preset_icon
+			alwaysTransparent = yes
+		}
+
+		buttonType = {
+			name = "option_button"
+			position = { x = -206 y = @card_y }
+			size = { x = @card_width y = @card_height }
+			spriteType = GFX_giga_menu_preset_option
+			font = "malgun_goth_24"
+			format = center
+			text = "OPTION_TEXT"
+		}
+
+		OverlappingElementsBoxType = {
+			name = "trigger_icons"
+			position = { x = 0 y = 10 }
+			size = { x = 65 y = 28 }
+		}
+
+		instantTextboxType = {
+			name = "option_desc"
+			position = { x = -196 y = @card_desc_y }
+			maxWidth = @[ card_width - 20 ]
+			maxHeight = @[ card_height - ( card_desc_y - card_y ) - 20 ]
+			text = giga_gigas_experience_preset_text
+			font = cg_16b
+			format = center
+			fixedSize = yes
+			alwaysTransparent = yes
+		}
+	}
+
+	containerWindowType = {
+		name = "sef_giga_main_preset_menu_arcade"
+		size = { width = 0 height = 0 }
+
+		buttonType = {
+			name = "option_background"
+			position = { x = 6 y = @card_y }
+			size = { x = @card_width y = @card_height }
+			quadTextureSprite = GFX_giga_arcade_preset_bg
+			alwaysTransparent = yes
+		}
+
+		iconType = {
+			name = "option_icon"
+			position = { x = 53 y = @card_icon_y }
+			quadTextureSprite = GFX_giga_arcade_preset_icon
+			alwaysTransparent = yes
+		}
+
+		buttonType = {
+			name = "option_button"
+			position = { x = 6 y = @card_y }
+			size = { x = @card_width y = @card_height }
+			spriteType = GFX_giga_menu_preset_option
+			font = "malgun_goth_24"
+			format = center
+			text = "OPTION_TEXT"
+		}
+
+		OverlappingElementsBoxType = {
+			name = "trigger_icons"
+			position = { x = 0 y = 10 }
+			size = { x = 65 y = 28 }
+		}
+
+		instantTextboxType = {
+			name = "option_desc"
+			position = { x = 16 y = @card_desc_y }
+			maxWidth = @[ card_width - 20 ]
+			maxHeight = @[ card_height - ( card_desc_y - card_y ) - 20 ]
+			text = giga_arcade_preset_text
+			font = cg_16b
+			format = center
+			fixedSize = yes
+			alwaysTransparent = yes
+		}
+	}
+
+	containerWindowType = {
+		name = "sef_giga_main_preset_menu_user"
+		size = { width = 0 height = 0 }
+
+		buttonType = {
+			name = "option_background"
+			position = { x = 218 y = @card_y }
+			size = { x = @card_width y = @card_height }
+			quadTextureSprite = GFX_sef_giga_user_preset_bg
+			alwaysTransparent = yes
+		}
+
+		buttonType = {
+			name = "option_button"
+			position = { x = 218 y = @card_y }
+			size = { x = @card_width y = @card_height }
+			spriteType = GFX_giga_menu_preset_option
+			font = "malgun_goth_24"
+			format = center
+			text = "OPTION_TEXT"
+		}
+
+		OverlappingElementsBoxType = {
+			name = "trigger_icons"
+			position = { x = 0 y = 10 }
+			size = { x = 65 y = 28 }
+		}
+
+		instantTextboxType = {
+			name = "option_desc"
+			position = { x = 228 y = @card_desc_y }
+			maxWidth = @[ card_width - 20 ]
+			maxHeight = @[ card_height - ( card_desc_y - card_y ) - 20 ]
+			text = sef_giga_user_preset_desc
+			font = cg_16b
+			format = center
+			fixedSize = yes
+			alwaysTransparent = yes
+		}
+	}
+}

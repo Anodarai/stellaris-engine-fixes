@@ -2,6 +2,7 @@
 // components) in the global sefdata store, and loaded back into the ship designer. Pure code; the
 // DLL reads and writes the designer through native calls (shipdesignlibrary_runtime.inl).
 #pragma once
+#include "../../performance/natsort.h"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -277,6 +278,20 @@ struct Page {
     std::string selected;
     std::string pageLabel;
 };
+// The game's reasons as plain text for the log: "name|frame" inline icons (to the next space)
+// dropped, then the colour codes and other markup natsort::StripMarkup knows.
+inline std::string PlainText(std::string_view text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '') {
+            out.push_back(text[i]);
+            continue;
+        }
+        while (i + 1 < text.size() && text[i + 1] != ' ')
+            ++i;
+    }
+    return natsort::StripMarkup(out);
+}
 // Shortens UTF-8 text to at most `limit` bytes without splitting a code point.
 inline std::string Ellipsize(const std::string& text, size_t limit) {
     if (text.size() <= limit)
@@ -329,39 +344,69 @@ struct Rect {
     int x, y, w, h;
 };
 struct Geometry {
-    int x = 445, y = 0; // the toggle's corner, inside the designer window
-    int width = 320, rows = 12;
+    Rect toggle{1040, 515, 200, 28}; // the Design library button, in the designer window's coordinates
+    Rect panel{1278, 0, 340, 642};  // the most room the panel may take; its backdrop shrinks to fit
+    int rows = 12;                  // the most list rows
     size_t rowText = 38, statusText = 40;
 };
-inline constexpr int kPitch = 27, kButton = 24;
-// Rows fill the designer's height below the toggle, between 4 and kMaxRows.
-inline Geometry MakeGeometry(int x, int y, int windowHeight) {
+inline constexpr int kPitch = 28, kButton = 24, kPad = 8;
+inline constexpr int kMinPanelWidth = 200, kMaxPanelWidth = 1200;
+
+// The designer window's size, or vanilla's when the game reports something odd.
+inline Rect WindowRect(int width, int height) {
+    return {0, 0, width >= 300 && width <= 6000 ? width : 1272, height >= 300 && height <= 4000 ? height : 642};
+}
+// Without the content mod: the toggle in the empty foot of the stats box, below Cloaking Strength and
+// above the Auto-upgrade bar (vanilla, measured in the game: x 1018-1261, y 480-585 of 1272x642),
+// kept to the window's lower right like that box; and the panel just right of the window. Below the
+// window the tabs leave no room: each is 173 wide, the last ending at x 413.
+inline Rect DefaultToggle(const Rect& window) {
+    return {window.w - 232, window.h - 127, 200, 28};
+}
+inline Rect DefaultPanel(const Rect& window) {
+    return {window.w + 6, 0, 340, window.h};
+}
+// A placement read from the game is used when it is a sane rectangle near the window.
+inline bool Plausible(const Rect& r, const Rect& window, int minW, int minH) {
+    return r.w >= minW && r.h >= minH && r.w <= 4000 && r.h <= 4000 && r.x > -4000 && r.y > -4000 &&
+           r.x < window.w + 4000 && r.y < window.h + 4000;
+}
+// Save/Load, the pager and the rows from the top; Delete/Close and the status line follow the last
+// row shown, so the panel is only as tall as its content. At most as many rows as fit `panel`.
+inline constexpr int kFixedRows = 4; // save/load, pager, delete/close, status
+inline Geometry MakeGeometry(const Rect& toggle, Rect panel) {
     Geometry g;
-    g.x = x;
-    g.y = y;
-    const int top = y + 30, bottom = (windowHeight >= 300 && windowHeight <= 4000 ? windowHeight : 642) - 8;
-    const int fixed = 4 * kPitch; // save/load, pager, delete/close, status
-    g.rows = std::clamp((bottom - top - fixed) / kPitch, 4, kMaxRows);
-    g.rowText = static_cast<size_t>((g.width - 20) / 8);
+    g.toggle = toggle;
+    panel.w = std::clamp(panel.w, kMinPanelWidth, kMaxPanelWidth);
+    g.rows = std::clamp((panel.h - 2 * kPad - kFixedRows * kPitch) / kPitch, 4, kMaxRows);
+    panel.h = (std::max)(panel.h, 2 * kPad + (kFixedRows + g.rows) * kPitch);
+    g.panel = panel;
+    g.rowText = static_cast<size_t>((std::max)(panel.w - 2 * kPad - 20, 80) / 8);
     g.statusText = g.rowText;
     return g;
 }
-inline Rect Layout(int control, const Geometry& g) {
-    const int x = g.x, w = g.width, half = (w - 4) / 2, h = kButton;
-    const int top = g.y + 30, rows = top + 2 * kPitch, after = rows + g.rows * kPitch;
+// The backdrop for `shown` rows.
+inline Rect Backdrop(const Geometry& g, int shown) {
+    shown = std::clamp(shown, 0, g.rows);
+    return {g.panel.x, g.panel.y, g.panel.w, 2 * kPad + (kFixedRows + shown) * kPitch - (kPitch - kButton)};
+}
+inline Rect Layout(int control, const Geometry& g, int shown) {
+    shown = std::clamp(shown, 0, g.rows);
+    const int x = g.panel.x + kPad, w = g.panel.w - 2 * kPad, half = (w - 6) / 2, h = kButton;
+    const int top = g.panel.y + kPad, rows = top + 2 * kPitch, after = rows + shown * kPitch;
     switch (control) {
     case kToggle:
-        return {x, g.y, 180, h};
+        return g.toggle;
     case kSave:
         return {x, top, half, h};
     case kLoad:
         return {x + w - half, top, half, h};
     case kPrev:
-        return {x, top + kPitch, 50, h};
+        return {x, top + kPitch, 44, h};
     case kPage:
-        return {x + 54, top + kPitch, w - 108, h};
+        return {x + 48, top + kPitch, w - 96, h};
     case kNext:
-        return {x + w - 50, top + kPitch, 50, h};
+        return {x + w - 44, top + kPitch, 44, h};
     case kDelete:
         return {x, after, half, h};
     case kClose:

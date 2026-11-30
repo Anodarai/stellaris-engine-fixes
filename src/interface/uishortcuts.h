@@ -28,6 +28,7 @@ struct TradeLocations {
     uintptr_t* dialogAcceptSlot = nullptr;
     uint8_t* dialogAccept = nullptr;
     size_t dialogFinishedOffset = 0;
+    bool stdFunction = false; // 4.6.0: the accept callback is a std::function (impl pointer at +0x38), not Boost's
 };
 
 inline uint8_t* InFunction(uint8_t* function, size_t length, const char* pattern) {
@@ -144,18 +145,25 @@ inline bool LocateTrade(const locate::Image& img, TradeLocations& out, std::stri
 
     // CCombatDebugView::RenameScenario allocates this dialog and registers it with the idler.
     constexpr char nativeAllocation[] =
-        "44 89 75 ?? 48 8B 35 ?? ?? ?? ?? B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B F8 48 89 45 ?? "
-        "48 8D 05 ?? ?? ?? ?? 48 89 45 ?? 44 89 75 ??";
-    constexpr char nativeRegistration[] = "4C 8D 83 ?? ?? ?? ?? 4C 8D 4D ?? 48 8D 55 ?? 48 8B CF E8 ?? ?? ?? ?? "
+        "44 89 75 ?? 48 8B 35 ?? ?? ?? ?? B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B ?? 48 89 45 ?? "
+        "48 8D 05 ?? ?? ?? ?? 48 89 45 ?? ?? 89 ?? ??";
+    constexpr char nativeRegistration[] = "4C 8D ?? ?? ?? ?? ?? 4C 8D 4D ?? 48 8D 55 ?? 48 8B ?? E8 ?? ?? ?? ?? "
                                           "90 48 8B D0 48 8B CE E8 ?? ?? ?? ?? 90 48 83 7D";
     constexpr char dialogConstructor[] = "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 48 89 4C 24 08 55 41 56 41 57 "
                                          "48 8B EC 48 83 EC 70 49 8B D9 4D 8B F0 48 8B FA 48 8B F1";
+    constexpr char dialogConstructor460[] = "48 89 5C 24 10 48 89 74 24 18 48 89 4C 24 08 55 57 41 54 41 56 41 57 "
+                                            "48 8B EC 48 83 EC 70 49 8B F9 4D 8B F8 4C 8B F2 48 8B F1";
     constexpr char dialogVtable[] = "48 8D 05 ?? ?? ?? ?? 48 89 06 48 8D 05 ?? ?? ?? ?? 48 89 46 38 "
-                                    "48 8D 05 ?? ?? ?? ?? 48 89 46 40 4C 89 BE ?? ?? ?? ??";
+                                    "48 8D 05 ?? ?? ?? ?? 48 89 46 40";
     constexpr char callbackCopy[] = "A8 01 74 10 0F 10 01 0F 11 02 0F 10 49 10 0F 11 4A 10 EB 0D 48 83 E0 FE";
+    // 4.6.0: std::function's copy, impl->_Copy(&storage) through vtable slot 0, kept at +0x38.
+    constexpr char callbackCopy460[] = "48 8B 4F 38 48 85 C9 74 ?? 48 8B 01 48 8B D3 FF 10 48 89 43 38";
     constexpr char dialogAccept[] = "40 53 48 81 EC 80 00 00 00 48 8B D9 48 8B 49 78 48 8B 01 4C 8B 80 D8 00 00 00";
     constexpr char acceptFinish[] = "48 83 E0 FE 48 8B 40 08 48 8D 8B ?? ?? ?? ?? 48 8D 54 24 50 FF D0 "
                                     "C6 83 ?? ?? ?? ?? 01 48 83 7C 24 78 10";
+    // 4.6.0: impl = [dialog+storage+0x38]; impl->_Do_call(&text) (slot +0x10); finished = 1.
+    constexpr char acceptFinish460[] = "48 8B 8B ?? ?? ?? ?? 48 85 C9 74 ?? 48 8B 01 48 8D 54 24 50 FF 50 10 "
+                                       "C6 83 ?? ?? ?? ?? 01 48 83 7C 24 78 10";
     constexpr char hasFinished[] = "0F B6 81 ?? ?? ?? ?? C3";
     constexpr char allocate[] = "40 53 48 83 EC 20 48 8B D9 EB ?? 48 8B CB E8 ?? ?? ?? ?? 85 C0";
     constexpr char addUpdateable[] = "48 89 5C 24 08 48 89 6C 24 18 48 89 74 24 20 48 89 54 24 10 57 41 56 41 57 "
@@ -173,7 +181,14 @@ inline bool LocateTrade(const locate::Image& img, TradeLocations& out, std::stri
     out.changeValue = locate::FindOne(img, "CTradeOfferResourceItem::ChangeValue", setter, error);
     auto* rowCtor = locate::FindOne(img, "CTradeOfferResourceItem constructor", rowConstructor, error);
     auto* native = locate::FindOne(img, "native text dialog allocation", nativeAllocation, error);
-    out.dialogConstructor = locate::FindOne(img, "CTextInputDialog constructor", dialogConstructor, error);
+    {
+        std::string ignored;
+        out.dialogConstructor = locate::FindOne(img, "CTextInputDialog constructor", dialogConstructor, ignored);
+        if (!out.dialogConstructor) {
+            out.dialogConstructor = locate::FindOne(img, "CTextInputDialog constructor", dialogConstructor460, error);
+            out.stdFunction = true;
+        }
+    }
     out.addUpdateable = locate::FindOne(img, "CGameIdler::AddUpdateable", addUpdateable, error);
     out.setTitle = locate::FindOne(img, "CGameDialog::SetTitle", setTitle, error);
     if (!out.changeValue || !rowCtor || !native || !out.dialogConstructor || !out.addUpdateable || !out.setTitle)
@@ -207,7 +222,8 @@ inline bool LocateTrade(const locate::Image& img, TradeLocations& out, std::stri
     out.idler = reinterpret_cast<void**>(locate::RelTarget(native + 7, native + 11));
     if (!registration || locate::RelTarget(registration + 19, registration + 23) != out.dialogConstructor ||
         locate::RelTarget(registration + 31, registration + 35) != out.addUpdateable ||
-        !matches(out.allocate, allocate) || !dialog || !InFunction(dialog, 0x80, callbackCopy)) {
+        !matches(out.allocate, allocate) || !dialog ||
+        !InFunction(dialog, 0x80, out.stdFunction ? callbackCopy460 : callbackCopy)) {
         error = "native text dialog construction or registration did not match";
         return false;
     }
@@ -216,13 +232,15 @@ inline bool LocateTrade(const locate::Image& img, TradeLocations& out, std::stri
     out.dialogAcceptSlot = out.dialogDestroySlot + 0x110 / sizeof(uintptr_t);
     out.dialogAccept = SlotTarget(img, out.dialogAcceptSlot);
     auto* finished = SlotTarget(img, out.dialogDestroySlot + 0xd8 / sizeof(uintptr_t));
-    auto* finish =
-        matches(out.dialogAccept, dialogAccept) ? InFunction(out.dialogAccept, 0x108, acceptFinish) : nullptr;
+    auto* finish = matches(out.dialogAccept, dialogAccept)
+                       ? InFunction(out.dialogAccept, 0x108, out.stdFunction ? acceptFinish460 : acceptFinish)
+                       : nullptr;
+    const size_t finishFlag = out.stdFunction ? 25 : 24;
     auto* deletion = InCode(img, out.dialogDestroy, 0x92)
                          ? InFunction(out.dialogDestroy, 0x92, "BA ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ??")
                          : nullptr;
     if (!deletion || locate::Disp32(deletion + 1) != out.dialogSize || !finish || !matches(finished, hasFinished) ||
-        locate::Disp32(finished + 3) != locate::Disp32(finish + 24)) {
+        locate::Disp32(finished + 3) != locate::Disp32(finish + finishFlag)) {
         error = "native text dialog lifetime or accept callback did not match";
         return false;
     }

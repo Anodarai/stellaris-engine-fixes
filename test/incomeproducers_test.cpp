@@ -53,14 +53,16 @@ int main(int argc, char** argv) {
     auto image = locate::Describe(reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(module) & ~uintptr_t(3)));
     incomeaccumulator::Pass pass;
     incomeproducers::Locations l;
+    incomeatomic::Locations tables;
     std::string error;
-    if (!incomeproducers::Locate(image, l, pass, error)) {
+    if (!incomeatomic::Locate(image, tables, error) ||
+        !incomeproducers::Locate(image, l, pass, tables.borealis, error)) {
         puts(error.c_str());
         return 1;
     }
     bool done[5]{};
     std::mt19937_64 rng(1911);
-    for (size_t i = 0; i < incomeproducers::kCount; ++i) {
+    for (size_t i = 0; i < l.count; ++i) {
         int op = l.operands[i].operation;
         if (done[op])
             continue;
@@ -108,7 +110,7 @@ int main(int argc, char** argv) {
         VirtualFree(memory, 0, MEM_RELEASE);
     }
     printf("income producers: %zu unique sites, 100000 native atomic/flag/fallback fixtures; %d failures\n",
-           incomeproducers::kCount, failures);
+           l.count, failures);
     FreeLibrary(module);
     return failures ? 1 : 0;
 }

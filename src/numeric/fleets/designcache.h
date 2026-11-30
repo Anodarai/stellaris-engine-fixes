@@ -48,7 +48,7 @@ struct Pass {
         pendingMode = mode;
         pendingValue = value;
     }
-    explicit Pass(uint8_t* b, uint8_t* record) : base(b) {
+    Pass(uint8_t* b, uint8_t* record, size_t sectionSpeed, size_t componentPower) : base(b) {
         for (size_t i = 0; i < stats.size(); ++i)
             stats[i] = ReadTerms(base + i * 0x20);
         // This section-speed contribution is inserted directly by CalcStats,
@@ -58,9 +58,9 @@ struct Pass {
             throw std::runtime_error("invalid design sections");
         auto sections = Read<uint8_t**>(record, 0x18);
         for (int i = 0; i < count; ++i)
-            stats[12].Add(0, Integer(Read<int64_t>(Read<uint8_t*>(sections[i], 0x40), 0x130)));
+            stats[12].Add(0, Integer(Read<int64_t>(Read<uint8_t*>(sections[i], 0x40), sectionSpeed)));
         shipdamage::EachComponent(record, [&](uint8_t* c) {
-            if (Read<int64_t>(c, 0x2a8) > 0)
+            if (Read<int64_t>(c, componentPower) > 0)
                 ++poweredComponents;
         });
         int extra = Read<int>(record, 0x3c);
@@ -68,7 +68,7 @@ struct Pass {
             throw std::runtime_error("invalid auxiliary component count");
         auto data = Read<uint8_t**>(record, 0x30);
         for (int i = 0; i < extra; ++i)
-            if (Read<int64_t>(data[i], 0x2a8) > 0)
+            if (Read<int64_t>(data[i], componentPower) > 0)
                 ++poweredComponents;
     }
     Terms* Find(uint8_t* stat) {
@@ -146,17 +146,21 @@ struct Locations {
     componentmath::Locations components;
     shipstats::Locations stats;
     const int64_t* excessScale = nullptr;
+    size_t sectionSpeed = 0, componentPower = 0, componentKind = 0;
     numericpatch::Block blocks[6];
 };
 constexpr size_t kStolen[] = {15, 15, 15, 21, 14, 15, 15};
 struct ModifierSpec {
-    int id, offset, mode;
+    int cygnusId, borealisId, offset, mode;
+    int Id(const Locations& l) const { return l.stats.single ? borealisId : cygnusId; }
 };
 constexpr ModifierSpec kModifiers[] = {
-    {0x223, 0x260, 0}, {0x224, 0x260, 1}, {0x1e, 0, 0},     {0x1f, 0, 1},      {0x20, 0x20, 0},  {0x22, 0x40, 0},
-    {0x24, 0x60, 0},   {0x25, 0x60, 1},   {0x27, 0x80, 0},  {0x29, 0xa0, 0},   {0x2e, 0x120, 0}, {0x2f, 0x120, 1},
-    {0x31, 0x140, 0},  {0x33, 0x160, 0},  {0x49, 0x100, 0}, {0x4a, 0x100, 1},  {0x4f, 0xe0, 1},  {0x50, 0xe0, 1},
-    {0x3a, 0xc0, 1},   {0x6c, 0x1e0, 0},  {0x6d, 0x200, 0}, {0x1dd, 0x220, 0}, {0x66, 0x1a0, 0}, {0x67, 0x1a0, 1}};
+    {0x223, 0x232, 0x260, 0}, {0x224, 0x233, 0x260, 1}, {0x1e, 0x20, 0, 0},       {0x1f, 0x21, 0, 1},
+    {0x20, 0x22, 0x20, 0},    {0x22, 0x24, 0x40, 0},    {0x24, 0x26, 0x60, 0},    {0x25, 0x27, 0x60, 1},
+    {0x27, 0x29, 0x80, 0},    {0x29, 0x2b, 0xa0, 0},    {0x2e, 0x30, 0x120, 0},   {0x2f, 0x31, 0x120, 1},
+    {0x31, 0x33, 0x140, 0},   {0x33, 0x35, 0x160, 0},   {0x49, 0x4c, 0x100, 0},   {0x4a, 0x4d, 0x100, 1},
+    {0x4f, 0x52, 0xe0, 1},    {0x50, 0x53, 0xe0, 1},    {0x3a, 0x3c, 0xc0, 1},    {0x6c, 0x6f, 0x1e0, 0},
+    {0x6d, 0x70, 0x200, 0},   {0x1dd, 0x1e9, 0x220, 0}, {0x66, 0x69, 0x1a0, 0},   {0x67, 0x6a, 0x1a0, 1}};
 template <class F>
 void AddModifiers(const Locations& l, uint8_t* base, uint8_t* mods, uint32_t kind, int count, F add) {
     int64_t powered = count;
@@ -169,8 +173,8 @@ void AddModifiers(const Locations& l, uint8_t* base, uint8_t* mods, uint32_t kin
     if (owner && kind != 5)
         powered = owner->poweredComponents;
     for (const auto& spec : kModifiers) {
-        auto value = shipstats::Modifier(l.stats, mods, spec.id);
-        if (spec.id == 0x66)
+        auto value = shipstats::Modifier(l.stats, mods, spec.Id(l));
+        if (spec.offset == 0x1a0 && spec.mode == 0)
             value = value * Integer(powered);
         if (owner) {
             owner->stats[size_t(spec.offset) / 0x20].Add(spec.mode, value);
@@ -185,7 +189,7 @@ inline void Add(const Locations& l, uint8_t* stat, int64_t amount, int mode) {
             Integer value(amount);
             if (component && !component->used && component->stat == stat && mode == 0) {
                 auto c = component->component;
-                value = componentmath::Damage(l.components, c, c[0x1e1] == 2, false);
+                value = componentmath::Damage(l.components, c, c[l.componentKind] == 2, false);
                 component->used = true;
             }
             terms->Add(mode, value);
@@ -203,10 +207,11 @@ inline void AddSpecial(const Locations& l, uint8_t* design, uint8_t* c) {
         p->begun = true;
     }
     // The native caller has already tested component validity when this is used.
-    auto value = [&](size_t o) { return Integer(Read<int64_t>(c, o)); };
+    auto field = [&](size_t o) { return c + (o - l.components.fieldShift); };
+    auto value = [&](size_t o) { return Integer(Read<int64_t>(field(o), 0)); };
     auto& sum = p->sums;
-    if (c[0x1e1] == 0) {
-        sum[0] += componentmath::Mean(c + 0x1218);
+    if (c[l.componentKind] == 0) {
+        sum[0] += componentmath::Mean(field(0x1218));
         sum[1] += value(0x1228);
         sum[2] += value(0x1238);
         sum[3] += value(0x1248);
@@ -215,8 +220,8 @@ inline void AddSpecial(const Locations& l, uint8_t* design, uint8_t* c) {
         sum[6] += componentmath::Damage(l.components, c, false, true);
         sum[7] += value(0x11f8);
         sum[8] += value(0x1200);
-    } else if (c[0x1e1] == 2) {
-        sum[0] += componentmath::Mean(c + 0x1250) * Integer(Read<int>(c, 0x11c8));
+    } else if (c[l.componentKind] == 2) {
+        sum[0] += componentmath::Mean(field(0x1250)) * Integer(Read<int>(field(0x11c8), 0));
         sum[6] += componentmath::Damage(l.components, c, true, true);
         sum[5] += value(0x1278);
         sum[3] += value(0x1280);
@@ -334,15 +339,15 @@ inline bool DescriptionHook(numericpatch::Context& c, const void*) {
         return false;
     }
 }
-inline bool SectionDescriptionHook(numericpatch::Context& c, const void*) {
+template <bool Borealis> bool SectionDescriptionHook(numericpatch::Context& c, const void*) {
     try {
         auto frame = reinterpret_cast<uint8_t*>(c.rbp);
         auto stat = reinterpret_cast<uint8_t*>(c.rdi) + 0x180;
-        Description(stat, uint32_t(c.rax), *reinterpret_cast<int*>(frame - 0x11),
-                    reinterpret_cast<int64_t*>(frame - 0x19), false);
-        *reinterpret_cast<uint32_t*>(frame + 0x27) = uint32_t(c.rax);
-        c.r8 = uint32_t(c.rsi);
-        c.rdx = c.rsi;
+        Description(stat, uint32_t(c.rax), *reinterpret_cast<int*>(frame - (Borealis ? 0x31 : 0x11)),
+                    reinterpret_cast<int64_t*>(frame - (Borealis ? 0x39 : 0x19)), false);
+        *reinterpret_cast<uint32_t*>(frame + (Borealis ? 0x7 : 0x27)) = uint32_t(c.rax);
+        c.rdx = Borealis ? c.rbx : c.rsi;
+        c.r8 = uint32_t(c.rdx);
         return true;
     } catch (...) {
         return false;
@@ -394,33 +399,47 @@ inline bool GroupDescriptionHook(numericpatch::Context& c, const void*) {
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
     if (!componentmath::Locate(image, l.components, error) || !shipstats::Locate(image, l.stats, error))
         return false;
-    const char* patterns[] = {numericpatterns::kDesignCalcStats, numericpatterns::kDesignAddValue,
-                              numericpatterns::kDesignAddComponent, numericpatterns::kDesignRecalc,
-                              numericpatterns::kDesignAddSpecial};
+    using namespace numericpatterns;
+    const bool is460 = l.stats.single != nullptr;
+    const char* patterns[] = {is460 ? kDesignCalcStats460 : kDesignCalcStats, kDesignAddValue,
+                              is460 ? kDesignAddComponent460 : kDesignAddComponent, kDesignRecalc,
+                              is460 ? kDesignAddSpecial460 : kDesignAddSpecial};
     for (int i = 0; i < 5; ++i) {
         l.functions[i] = locate::FindOne(image, "design cache producer", patterns[i], error);
         if (!l.functions[i])
             return false;
     }
     l.functions[5] =
-        locate::FindOne(image, "design modifier contributions", numericpatterns::kDesignAddModifier, error);
+        locate::FindOne(image, "design modifier contributions", is460 ? kDesignAddModifier460 : kDesignAddModifier,
+                        error);
     if (!l.functions[5])
         return false;
     l.functions[6] = locate::FindOne(image, "design grouped descriptions", numericpatterns::kDesignGroupSources, error);
     if (!l.functions[6])
         return false;
     l.finalize = locate::FindOne(image, "design stat finalizer", numericpatterns::kDesignFinalize, error);
-    l.excess = locate::FindOne(image, "design excess power", numericpatterns::kDesignExcessPower, error);
+    l.excess = locate::FindOne(image, "design excess power", is460 ? kDesignExcessPower460 : kDesignExcessPower, error);
     if (!l.finalize || !l.excess)
         return false;
     if (shipstats::Relative(l.functions[0], 0xff) != l.functions[2] ||
-        shipstats::Relative(l.functions[2], 0xba) != l.functions[1] ||
+        shipstats::Relative(l.functions[2], is460 ? 0xbd : 0xba) != l.functions[1] ||
         shipstats::Relative(l.functions[4], 0x1ee) != l.functions[1] ||
         shipstats::Relative(l.functions[3], 0x42b) != l.functions[4]) {
         error = "design cache caller cross-check failed";
         return false;
     }
-    l.excessScale = reinterpret_cast<int64_t*>(shipstats::Relative(l.excess, 0x1e7));
+    if (is460 && (shipstats::Relative(l.functions[0], 0x31a) != l.excess ||
+                  shipstats::Relative(l.functions[0], 0x334) != l.finalize ||
+                  shipstats::Relative(l.functions[2], 0x124) != l.functions[5] ||
+                  shipstats::Relative(l.functions[2], 0x6d) != l.components.functions[0] ||
+                  shipstats::Relative(l.functions[2], 0xa3) != l.components.functions[1])) {
+        error = "design cache producer cross-check failed";
+        return false;
+    }
+    l.sectionSpeed = Read<uint32_t>(l.functions[0], is460 ? 0x1ad : 0x1b4);
+    l.componentPower = Read<uint32_t>(l.functions[0], 0x69);
+    l.componentKind = Read<uint32_t>(l.functions[4], 0x51);
+    l.excessScale = reinterpret_cast<int64_t*>(shipstats::Relative(l.excess, is460 ? 0x1e6 : 0x1e7));
     auto& f = l.blocks[0];
     f.at = l.finalize + 0x11f;
     f.stolen = 8;
@@ -428,9 +447,9 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
     f.handler = &Finalize;
     f.data = &l;
     auto& e = l.blocks[1];
-    e.at = l.excess + 0xab;
+    e.at = l.excess + (is460 ? 0xa7 : 0xab);
     e.stolen = 10;
-    e.span = 0x33f - 0xab;
+    e.span = is460 ? 0x33e - 0xa7 : 0x33f - 0xab;
     e.handler = &Excess;
     e.data = &l;
     auto& s = l.blocks[2];
@@ -443,10 +462,10 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
     d.stolen = d.span = 8;
     d.handler = &DescriptionHook;
     auto& t = l.blocks[4];
-    t.at =
-        locate::FindOne(image, "design section description sum", numericpatterns::kDesignSectionDescriptionHash, error);
+    t.at = locate::FindOne(image, "design section description sum",
+                           is460 ? kDesignSectionDescriptionHash460 : kDesignSectionDescriptionHash, error);
     t.stolen = t.span = 9;
-    t.handler = &SectionDescriptionHook;
+    t.handler = is460 ? &SectionDescriptionHook<true> : &SectionDescriptionHook<false>;
     if (!d.at || !t.at || d.at < l.functions[1] || d.at - l.functions[1] > 0x110 || t.at < l.functions[0] ||
         t.at - l.functions[0] > 0x300) {
         error = "design description caller mismatch";

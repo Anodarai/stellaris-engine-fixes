@@ -21,6 +21,7 @@
 //   colonizer_idle_days=N  2.17  a colony ship idle for N days no longer stops another being built
 //   constructor_idle_days=N  2.18  a construction ship without work for N days looks further away
 //   survey_blacklist_monthly  2.15  systems a science ship couldn't survey are tried again after a month, not a year
+//   unassigned_fleets_all  2.20  the weekly pass over unassigned fleets no longer stops at a fleet with no ships or no system
 //   war_plan_check         2.19  a war the game's rules forbid declaring is neither prepared nor kept in preparation
 //   boss_threat_floor      2.19  a hostile boss counts for its cached fleet power when that exceeds BOSS_MILITARY_POWER
 
@@ -82,8 +83,9 @@ void InstallAiFixes(HMODULE self, const locate::Image& img) {
     int colonizer = AiIni(self, "colonizer_idle_days");
     int constructor = AiIni(self, "constructor_idle_days");
     bool blacklist = AiIni(self, "survey_blacklist_monthly") != 0;
+    bool fleetWalk = AiIni(self, "unassigned_fleets_all") != 0;
     if (!plan && !opportunist && !distance && !warGuard && !bossThreat && truce <= 0 && !expansion && !schedule &&
-        !random && !skip && colonizer <= 0 && constructor <= 0 && !blacklist) {
+        !random && !skip && colonizer <= 0 && constructor <= 0 && !blacklist && !fleetWalk) {
         Log(LogLevel::Info, "ai_fixes", "all off ([ai_fixes] in stellaris-engine-fixes.ini)");
         return;
     }
@@ -104,6 +106,8 @@ void InstallAiFixes(HMODULE self, const locate::Image& img) {
         InstallStationRangeFix(constructor);
     if (blacklist && find("survey blacklist", locate::LocateSurveyBlacklist))
         InstallSurveyBlacklistFix();
+    if (fleetWalk && find("unassigned fleets", locate::LocateFleetWalk))
+        InstallFleetWalkFix();
     if (opportunist && find("opportunist", locate::LocateOpportunist))
         InstallOpportunistFix();
     if (distance && find("war distance", locate::LocateWarDistance))

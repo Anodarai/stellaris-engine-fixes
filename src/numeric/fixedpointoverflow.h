@@ -4,6 +4,8 @@
 #pragma once
 #include <array>
 #include "../core/locate.h"
+#include "diplomacy/diplomacy_patterns.h"
+#include "fixedpoint460_patterns.h"
 
 namespace fixedpointoverflow {
 
@@ -33,6 +35,15 @@ struct Locations {
     uint8_t* fleetWeight;
     uint8_t* techWeight;
 };
+
+// Borealis checks the whole part in int64 before the multiply. Only the rounded fraction
+// is narrowed. The complete base-weight body gives the same assurance for both inlines.
+inline uint8_t* LocateBoundedConversion(const locate::Image& img) {
+    auto leaf = locate::FindInCode(img, numericpatterns::kBoundedBinaryToDecimal460, 2);
+    if (leaf.size() != 1 || locate::FindInCode(img, numericpatterns::kBaseWeight460, 2).size() != 1)
+        return nullptr;
+    return leaf.front();
+}
 
 inline bool Locate(const locate::Image& img, Locations& out, std::string& error) {
     out.function = locate::FindOne(img, "CFixedPoint::GetRounded(binary)", kFunction, error);

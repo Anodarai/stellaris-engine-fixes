@@ -1,0 +1,265 @@
+# Override only the opening configuration picker from Gigastructures 3.40.4.
+# The first event definition wins, so this file sorts before giga_002_menu.txt.
+namespace = giga_menu
+
+@gigastructures_version = 3.17
+
+country_event = {
+	id = giga_menu.10
+	title = t # unused
+	desc = t
+	diplomatic_title = giga_menu.10.title
+	diplomatic = yes
+	custom_gui = "giga_main_preset_menu_window"
+	is_triggered_only = yes
+
+	trigger = { has_country_flag = giga_host }
+
+	immediate = {
+		if = {
+			limit = { NOT = { has_global_flag = giga_menu_initial_settings_done } } #happens only once
+			set_global_flag = giga_menu_initial_settings_done
+			event_target:global_event_country = {
+				every_system = {
+					set_variable = {
+						which = giga_total_galaxy_star_count
+						value = 0
+					}
+					event_target:global_event_country = { #Make a clean star count
+						change_variable = {
+							which = giga_total_galaxy_star_count
+							value = 1
+						}
+					}
+				}
+
+				#WRECKED SHIP COUNTS
+				set_variable = {
+					which = giga_wrecked_battleship_count
+					value = giga_total_galaxy_star_count
+				}
+				divide_variable = { #600 stars --> 12 wrecked battleships
+					which = giga_wrecked_battleship_count
+					value = 50
+				}
+				ceiling_variable = giga_wrecked_battleship_count
+
+				set_variable = {
+					which = giga_wrecked_titan_count
+					value = giga_total_galaxy_star_count
+				}
+				divide_variable = { #600 stars --> 10 wrecked titans
+					which = giga_wrecked_titan_count
+					value = 60
+				}
+				ceiling_variable = giga_wrecked_titan_count
+
+				set_variable = {
+					which = giga_wrecked_juggernaut_count
+					value = giga_total_galaxy_star_count
+				}
+				divide_variable = { #600 stars --> 4 wrecked juggernauts
+					which = giga_wrecked_juggernaut_count
+					value = 150
+				}
+				ceiling_variable = giga_wrecked_juggernaut_count
+
+				set_variable = {
+					which = giga_wrecked_colossus_count
+					value = giga_total_galaxy_star_count
+				}
+				divide_variable = { #600 stars --> 1 wrecked Colossus
+					which = giga_wrecked_colossus_count
+					value = 600
+				}
+				ceiling_variable = giga_wrecked_colossus_count
+
+				set_variable = {
+					which = giga_wrecked_battleship_count_display
+					value = giga_wrecked_battleship_count
+				}
+				set_variable = {
+					which = giga_wrecked_titan_count_display
+					value = giga_wrecked_titan_count
+				}
+				set_variable = {
+					which = giga_wrecked_juggernaut_count_display
+					value = giga_wrecked_juggernaut_count
+				}
+				set_variable = {
+					which = giga_wrecked_colossus_count_display
+					value = giga_wrecked_colossus_count
+				}
+			}
+
+			country_event = { id = ehof_megastructure.004 days = 30 }	# Mod compatibility check error
+			every_country = {
+				# Set count for drive yards
+				limit = {
+					NOT = { has_country_flag = giga_nexus_tech_flag_set }
+				}
+				set_country_flag = giga_nexus_tech_flag_set
+				set_variable = {
+					which = giga_nexus_ship_count_tech
+					value = 1
+				}
+			}
+			if = {
+				limit = { NOT = { has_global_flag = giga_versioned } }
+				set_global_flag = giga_versioned
+				set_variable = { which = giga_version value = @gigastructures_version }
+			}
+
+			remove_country_flag = giga_menu_page_presets
+			remove_country_flag = giga_menu_page_01
+			remove_country_flag = giga_menu_page_02
+			remove_country_flag = giga_menu_page_03
+			set_country_flag = giga_menu_page_00
+
+			set_global_flag = giga_maginot_disabled #4.0 fallback
+
+			#Various submods that disable things
+			if = {
+				limit = { has_global_flag = giga_no_crisises_enabled }
+				country_event = { id = giga_nocrisises.1001 }
+			}
+			if = {
+				limit = { has_global_flag = giga_no_kaiser_enabled }
+				country_event = { id = giga_nokaiser.1001 }
+			}
+			if = {
+				limit = { has_global_flag = giga_stellarisblokkats_enabled }
+				set_global_flag = regular_blokkats
+			}
+		}
+	}
+
+	option = {
+		custom_gui = "sef_giga_main_preset_menu_vanilla_plus"
+		name = giga_vanilla_plus_preset_title
+		is_dialog_only = yes
+		response_text = t
+		allow = {
+			hidden_trigger = {
+				not = {
+					has_global_flag = giga_vanilla_plus_preset_selected
+				}
+			}
+		}
+
+		hidden_effect = {
+			giga_preset_vanilla_plus = yes
+		}
+		custom_tooltip = giga_vanilla_plus_preset_tooltip
+		set_global_flag = giga_vanilla_plus_preset_selected
+		remove_global_flag = giga_gigas_experience_preset_selected
+		remove_global_flag = sef_giga_user_preset_selected
+		remove_global_flag = giga_arcade_preset_selected
+	}
+
+	option = {
+		custom_gui = "sef_giga_main_preset_menu_gigas_experience"
+		name = giga_gigas_experience_preset_title
+		is_dialog_only = yes
+		response_text = t
+		allow = {
+			hidden_trigger = {
+				not = {
+					has_global_flag = giga_gigas_experience_preset_selected
+				}
+			}
+		}
+
+		hidden_effect = {
+			giga_preset_gigas_experience = yes
+		}
+		custom_tooltip = giga_gigas_experience_preset_tooltip
+		remove_global_flag = giga_vanilla_plus_preset_selected
+		set_global_flag = giga_gigas_experience_preset_selected
+		remove_global_flag = sef_giga_user_preset_selected
+		remove_global_flag = giga_arcade_preset_selected
+	}
+
+	option = {
+		custom_gui = "sef_giga_main_preset_menu_arcade"
+		name = giga_arcade_preset_title
+		response_text = t
+		is_dialog_only = yes
+		allow = {
+			hidden_trigger = {
+				not = {
+					has_global_flag = giga_arcade_preset_selected
+				}
+			}
+		}
+
+		hidden_effect = {
+			giga_preset_arcade = yes
+		}
+		custom_tooltip = giga_arcade_preset_tooltip
+		remove_global_flag = giga_vanilla_plus_preset_selected
+		remove_global_flag = giga_gigas_experience_preset_selected
+		remove_global_flag = sef_giga_user_preset_selected
+		set_global_flag = giga_arcade_preset_selected
+	}
+
+	option = {
+		custom_gui = "sef_giga_main_preset_menu_user"
+		name = sef_giga_user_preset_title
+		response_text = t
+		is_dialog_only = yes
+		allow = {
+			custom_tooltip = {
+				fail_text = sef_giga_user_preset_unavailable
+				is_multiplayer = no
+				log = "@sef:global.has giga_user_preset"
+			}
+			hidden_trigger = { NOT = { has_global_flag = sef_giga_user_preset_selected } }
+		}
+
+		custom_tooltip = sef_giga_user_preset_tooltip
+		hidden_effect = {
+			remove_all_preset_flags = yes
+			set_global_flag = sef_giga_user_preset_selected
+			country_event = { id = giga_preset.1 }
+		}
+	}
+
+	option = {
+		custom_gui = "giga_main_preset_menu_confirm"
+		default_hide_option = yes
+		name = "giga_menu.10.confirm"
+		custom_tooltip = "giga_menu.10.confirm.tooltip"
+		allow = {
+			custom_tooltip = {
+				fail_text = giga_must_have_selected_preset
+				OR = {
+					has_global_flag = giga_vanilla_plus_preset_selected
+					has_global_flag = giga_arcade_preset_selected
+					has_global_flag = giga_gigas_experience_preset_selected
+					has_global_flag = sef_giga_user_preset_selected
+				}
+			}
+		}
+		hidden_effect = { country_event = { id = giga_menu.1111 } }
+	}
+
+	option = {
+		custom_gui = "giga_main_preset_menu_customize"
+		default_hide_option = yes
+		name = "giga_menu.10.customize"
+		custom_tooltip = "giga_menu.10.customize.tooltip"
+		allow = {
+			custom_tooltip = {
+				fail_text = giga_must_have_selected_preset
+				OR = {
+					has_global_flag = giga_vanilla_plus_preset_selected
+					has_global_flag = giga_arcade_preset_selected
+					has_global_flag = giga_gigas_experience_preset_selected
+					has_global_flag = sef_giga_user_preset_selected
+				}
+			}
+		}
+		hidden_effect = { country_event = { id = giga_menu.1 } }
+	}
+}

@@ -66,6 +66,7 @@ struct AiFixLocations {
     // CAIEconomicStrategy::CreateBuildPlan makes once a month, stops at the first item it can't
     // place, then clears the whole plan.
     uint8_t* planWalk = nullptr; // BuildAndUpgradeDistrictsAndBuildings(minister) (hooked)
+    bool planWalk460 = false;
     size_t ministerStrategy = 0; // CAIInteriorMinister: CAIEconomicStrategy*
     size_t planArray = 0;        // CAIEconomicStrategy: the plan, a CPdxArray of {CBuildableBase*, CFixedPoint}
     size_t arrayData = 0, arrayCount = 0; // CPdxArray: data pointer, int count
@@ -97,6 +98,12 @@ struct AiFixLocations {
     // 2.15 CAIInteriorMinister::MonthlyUpdate: `jne` over the clearing of the survey blacklist,
     // taken unless the month is country id % 12.
     uint8_t* blacklistJump = nullptr;
+
+    // 2.20 CAIMilitaryMinister::HandleNonAssignedMilitaryFleets: the two `jz` (6 bytes, rel32)
+    // that leave the walk over the country's fleets at a fleet with no ships or no valid system,
+    // and the loop's continue (add r14,4; cmp r14,r15; jnz), which they are pointed at.
+    uint8_t* fleetWalkExits[2] = {};
+    uint8_t* fleetWalkContinue = nullptr;
 
     // 2.3 The opportunist pass of CCountryAI::IsReadyForWarWith (replaced from its first byte to
     // `join`). Registers there: r14 our country, [rbp+targetSlot] the target, rsi the first pass's
@@ -149,10 +156,16 @@ constexpr char kPlanWalk[] =
     "44 89 B5 ?? ?? ?? ?? 48 8B 81 ?? ?? ?? ?? 48 8B 48 08 48 8B 01 FF 50 08 84 C0 0F 84 ?? ?? ?? ?? 49 8B 85 "
     "?? ?? ?? ?? 44 39 70 ?? 75 ?? 44 39 70 ?? 0F 84";
 
+constexpr char kPlanWalk460[] =
+    "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? 48 81 EC ?? ?? ?? ?? 4C 8B F9 33 F6 "
+    "89 B5 ?? ?? ?? ?? 48 8B 41 ?? 48 8B 48 08 48 8B 01 FF 50 08 84 C0 0F 84 ?? ?? ?? ?? 49 8B 47 ?? "
+    "39 70 ?? 75 ?? 39 70 ?? 0F 84";
+
 constexpr size_t kPlanWalkStolenBytes = 21;
 
 // In the walk: rcx = strategy + planArray (+10), kept at [rsp+X] (+15); count read at +0x14.
 constexpr char kPlanWalkArray[] = "49 8B 8D ?? ?? ?? ?? 48 83 C1 ?? 48 89 4C 24 ?? 45 33 E4 48 63 41 14";
+constexpr char kPlanWalkArray460[] = "49 8B 4F ?? 48 83 C1 ?? 48 89 4C 24 ?? 45 33 E4 48 63 41 14";
 
 // The walk's end: a destructor call, then rcx = [rsp+X] (+13) and `call Clear` (+14), the epilogue.
 constexpr char kPlanWalkClear[] =
@@ -174,6 +187,7 @@ constexpr char kPlanItemCheck[] =
 
 // In the walk: the item check's call (+7) and the `jz` taken when it fails (+14, target +16).
 constexpr char kPlanWalkCheckCall[] = "49 8B D7 48 8D 4D ?? E8 ?? ?? ?? ?? 84 C0 0F 84 ?? ?? ?? ?? 49 8B 0F E8";
+constexpr char kPlanWalkCheckCall460[] = "49 8B D6 48 8D 4D ?? E8 ?? ?? ?? ?? 84 C0 0F 84 ?? ?? ?? ?? 49 8B 0E E8";
 
 // In the walk: the loop's continue, rcx = [rsp+X] (+4), rdx reloaded, then the index is incremented.
 constexpr char kPlanWalkContinue[] = "48 8B 4C 24 ?? 48 8B 95 ?? ?? ?? ?? 41 FF C4";
@@ -193,6 +207,19 @@ constexpr size_t kColonizerIdleBytes = 6;
 constexpr char kSurveyBlacklistClear[] =
     "44 8B 83 ?? ?? ?? ?? 8B 4D ?? B8 AB AA AA AA F7 E1 C1 EA 03 8D 04 52 C1 E0 02 2B C8 45 33 F6 41 3B C8 75 04 "
     "44 89 76 ??";
+
+// HandleNonAssignedMilitaryFleets, for each fleet: cmp dword [rdi+ships],0; jz exit (+7); the
+// galactic object database read; cmp dword [rdi+movement state],4 (in FTL: the target system, else
+// the origin); jne.
+constexpr char kFleetWalkNoShips[] = "83 BF ?? ?? 00 00 00 0F 84 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 83 BF ?? ?? 00 00 04 75";
+
+// Then the system's IsValid (vtable +8); jz exit (+8); the next test, a byte of the fleet.
+constexpr char kFleetWalkNoSystem[] = "48 8B 01 FF 50 08 84 C0 0F 84 ?? ?? ?? ?? 80 BF ?? ?? 00 00 00 0F 85";
+
+constexpr size_t kFleetWalkNoSystemSearch = 0x100; // after kFleetWalkNoShips
+
+// The loop's end, just before the exit: add r14,4; cmp r14,r15; jnz the loop's head (+7).
+constexpr char kFleetWalkContinue[] = "49 83 C6 04 4D 3B F7 0F 85";
 
 // BuildStation: its prologue (15 bytes taken), the arguments kept, the first call.
 constexpr char kBuildStation[] =
@@ -225,6 +252,18 @@ constexpr char kOpportunistPass[] =
     "C0 7E ?? 4C 8B D0 49 8B 83 ?? ?? ?? ?? 48 83 C0 ?? 39 08 74 ?? 41 FF C0 48 FF C2 48 83 C0 ?? 49 3B D2 7C ?? EB "
     "?? 41 83 F8 FF 41 BF ?? ?? ?? ?? 75 ?? 41 BF ?? ?? ?? ?? 43 8B 44 3B ?? 85 C0 7E ?? 45 33 D2 44 8B F0 4D 85 C9 "
     "74 ?? 4B 8B 44 3B ?? 45 8B 44 02 ?? 41 8B C0 25 FF FF FF 00 41 3B 41 20 73 ?? 8B D0 48 03 D2 49 8B 41 18 48 8B "
+    "44 D0 08 48 85 C0 74 ?? 44 39 40 ?? 74 ?? 48 8B C3 48 8B 80 ?? ?? ?? ??";
+
+// Borealis widens the personality offset and aligns the inner country loop.
+constexpr char kOpportunistPass460[] =
+    "4C 8B 9D ?? ?? ?? ?? 41 83 BB ?? ?? ?? ?? 00 0F 84 ?? ?? ?? ?? 49 8B 86 ?? ?? ?? ?? 80 B8 ?? ?? ?? ?? 00 "
+    "0F 84 ?? ?? ?? ?? 41 8B 86 ?? ?? ?? ?? 85 C0 0F 8E ?? ?? ?? ?? 41 8B 4B ?? 4C 8B E2 44 8B E8 48 8B 35 "
+    "?? ?? ?? ?? EB 02 33 D2 48 85 F6 74 ?? 49 8B 86 ?? ?? ?? ?? 45 8B 04 04 41 8B C0 25 FF FF FF 00 3B 46 "
+    "20 73 ?? 8B D0 48 03 D2 48 8B 46 18 4C 8B 5C D0 08 4D 85 DB 74 ?? 45 39 43 ?? 75 ?? 33 D2 EB ?? 33 D2 "
+    "4D 8B DA 44 8B C2 49 63 83 ?? ?? ?? ?? 85 C0 7E ?? 4C 8B D0 49 8B 83 ?? ?? ?? ?? 48 83 C0 ?? 39 08 "
+    "74 ?? 41 FF C0 48 FF C2 48 83 C0 ?? 49 3B D2 7C ?? EB ?? 41 83 F8 FF 41 BF ?? ?? ?? ?? 75 ?? 41 BF "
+    "?? ?? ?? ?? 43 8B 44 3B ?? 85 C0 7E ?? 45 33 D2 44 8B F0 0F 1F 80 00 00 00 00 4D 85 C9 74 ?? 4B 8B "
+    "44 3B ?? 45 8B 44 02 ?? 41 8B C0 25 FF FF FF 00 41 3B 41 20 73 ?? 8B D0 48 03 D2 49 8B 41 18 48 8B "
     "44 D0 08 48 85 C0 74 ?? 44 39 40 ?? 74 ?? 48 8B C3 48 8B 80 ?? ?? ?? ??";
 
 constexpr size_t kOpportunistStolenBytes = 15;
@@ -281,16 +320,22 @@ constexpr char kAiCoreInit[] =
 constexpr char kSavedRandom[] = "38 1D ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? 8B 45 ?? 89 47 ??";
 
 inline bool LocateBuildPlan(const Image& img, AiFixLocations& out, std::string& error) {
-    uint8_t* p = FindOne(img, "BuildAndUpgradeDistrictsAndBuildings", kPlanWalk, error);
-    if (!p)
+    auto walks = FindInCode(img, kPlanWalk, 2);
+    auto walks460 = FindInCode(img, kPlanWalk460, 2);
+    if (walks.size() + walks460.size() != 1) {
+        error = "BuildAndUpgradeDistrictsAndBuildings: expected one matching walk";
         return false;
-    out.planWalk = p;
-    out.ministerStrategy = static_cast<size_t>(Disp32(p + 44));
-    size_t count = p[76];
-    uint8_t* array = FindWithin(p, kPlanWalkSearch, "the build plan walk's array", kPlanWalkArray, error);
+    }
+    const bool borealis = !walks460.empty();
+    uint8_t* p = borealis ? walks460.front() : walks.front();
+    out.ministerStrategy = borealis ? p[42] : static_cast<size_t>(Disp32(p + 44));
+    size_t count = p[borealis ? 67 : 76];
+    uint8_t* array = FindWithin(p, kPlanWalkSearch, "the build plan walk's array",
+                                borealis ? kPlanWalkArray460 : kPlanWalkArray, error);
     if (!array)
         return false;
-    out.planArray = array[10];
+    const size_t arrayAdd = borealis ? 7 : 10;
+    out.planArray = array[arrayAdd];
     uint8_t* end = FindWithin(p, kPlanWalkSearch, "the build plan walk's Clear call", kPlanWalkClear, error);
     if (!end)
         return false;
@@ -304,9 +349,11 @@ inline bool LocateBuildPlan(const Image& img, AiFixLocations& out, std::string& 
     out.arrayData = out.planClear[35];
     out.nullBuildable = reinterpret_cast<uint8_t**>(RelTarget(out.planClear + 43, out.planClear + 47));
     // The check reads the same strategy and count; the array walked is the one cleared.
-    if (static_cast<size_t>(Disp32(p + 69)) != out.ministerStrategy ||
-        static_cast<size_t>(Disp32(array + 3)) != out.ministerStrategy || count != out.planArray + out.arrayCount ||
-        array[15] != end[13] || out.arrayCount != 0x14 || out.arrayData != 8) {
+    const size_t secondStrategy = borealis ? p[64] : static_cast<size_t>(Disp32(p + 69));
+    const size_t arrayStrategy = borealis ? array[3] : static_cast<size_t>(Disp32(array + 3));
+    if (secondStrategy != out.ministerStrategy || arrayStrategy != out.ministerStrategy ||
+        count != out.planArray + out.arrayCount || array[arrayAdd + 5] != end[13] || out.arrayCount != 0x14 ||
+        out.arrayData != 8) {
         error = "the build plan walk: its reads of the plan don't agree";
         return false;
     }
@@ -321,6 +368,8 @@ inline bool LocateBuildPlan(const Image& img, AiFixLocations& out, std::string& 
         error = "the build plan walk doesn't call the ResolveColony found";
         return false;
     }
+    out.planWalk = p;
+    out.planWalk460 = borealis;
     return true;
 }
 
@@ -328,8 +377,8 @@ inline bool LocateBuildPlan(const Image& img, AiFixLocations& out, std::string& 
 inline bool LocatePlanSkip(const Image& img, AiFixLocations& out, std::string& error) {
     if (!out.planWalk && !LocateBuildPlan(img, out, error))
         return false;
-    uint8_t* call =
-        FindWithin(out.planWalk, kPlanWalkSearch, "the build plan walk's item check call", kPlanWalkCheckCall, error);
+    uint8_t* call = FindWithin(out.planWalk, kPlanWalkSearch, "the build plan walk's item check call",
+                               out.planWalk460 ? kPlanWalkCheckCall460 : kPlanWalkCheckCall, error);
     if (!call)
         return false;
     uint8_t* cont =
@@ -408,32 +457,66 @@ inline bool LocateSurveyBlacklist(const Image& img, AiFixLocations& out, std::st
     return true;
 }
 
-inline bool LocateOpportunist(const Image& img, AiFixLocations& out, std::string& error) {
-    uint8_t* p = FindOne(img, "IsReadyForWarWith's opportunist pass", kOpportunistPass, error);
-    if (!p)
+// 2.20. Both exits go to one place; the loop's continue is the 13 bytes before it, and its jnz
+// goes back to the loop's head, before the ship count test.
+inline bool LocateFleetWalk(const Image& img, AiFixLocations& out, std::string& error) {
+    uint8_t* ships = FindOne(img, "HandleNonAssignedMilitaryFleets' ship count test", kFleetWalkNoShips, error);
+    if (!ships)
         return false;
+    uint8_t* system = FindWithin(ships, kFleetWalkNoSystemSearch, "HandleNonAssignedMilitaryFleets' system test",
+                                 kFleetWalkNoSystem, error);
+    if (!system)
+        return false;
+    uint8_t* exitShips = RelTarget(ships + 9, ships + 13);
+    uint8_t* exitSystem = RelTarget(system + 10, system + 14);
+    uint8_t* cont = exitShips - 13;
+    std::string ignored;
+    if (exitShips != exitSystem || exitShips <= system || exitShips - system > 0x400 ||
+        !FindWithin(cont, 9, "", kFleetWalkContinue, ignored) || RelTarget(cont + 9, cont + 13) >= ships ||
+        ships - RelTarget(cont + 9, cont + 13) > 0x80) {
+        error = "HandleNonAssignedMilitaryFleets: its exits and loop don't agree";
+        return false;
+    }
+    out.fleetWalkExits[0] = ships + 7;
+    out.fleetWalkExits[1] = system + 8;
+    out.fleetWalkContinue = cont;
+    return true;
+}
+
+inline bool LocateOpportunist(const Image& img, AiFixLocations& out, std::string& error) {
+    auto passes = FindInCode(img, kOpportunistPass, 2);
+    auto passes460 = FindInCode(img, kOpportunistPass460, 2);
+    if (passes.size() + passes460.size() != 1) {
+        error = "IsReadyForWarWith: expected one matching opportunist pass";
+        return false;
+    }
+    const bool borealis = !passes460.empty();
+    uint8_t* p = borealis ? passes460.front() : passes.front();
     out.opportunist = p;
     out.targetSlot = static_cast<size_t>(Disp32(p + 3));
     out.countryWarCount = static_cast<size_t>(Disp32(p + 10));
     out.opportunistJoin = RelTarget(p + 17, p + 21);
     out.countryPersonality = static_cast<size_t>(Disp32(p + 24));
-    out.personalityOpportunist = p[30];
-    out.countryId = p[56];
-    out.warDb = reinterpret_cast<uint8_t**>(RelTarget(p + 66, p + 70));
-    out.countryWars = static_cast<size_t>(Disp32(p + 82));
-    out.warId = p[125];
-    size_t attackersCount = static_cast<size_t>(Disp32(p + 143));
-    size_t attackersData = static_cast<size_t>(Disp32(p + 157));
-    out.memberId = p[164];
-    out.memberStride = p[178];
-    out.warAttackers = static_cast<size_t>(Disp32(p + 192));
-    out.warDefenders = static_cast<size_t>(Disp32(p + 200));
-    size_t sideCount = p[208], sideData = p[228];
-    out.countryPower = static_cast<size_t>(Disp32(p + 279));
-    if (RelTarget(p + 34, p + 38) != out.opportunistJoin ||
-        static_cast<size_t>(Disp32(p + 41)) != out.countryWarCount || attackersData != out.warAttackers + sideData ||
-        attackersCount != out.warAttackers + sideCount || p[233] != out.memberId || p[270] != out.countryId ||
-        sideData != 8 || sideCount != 0x14) {
+    out.personalityOpportunist = borealis ? static_cast<size_t>(Disp32(p + 30)) : p[30];
+    const auto pass = p + (borealis ? 3 : 0);       // fields after the wider comparison
+    const auto members = pass + (borealis ? 7 : 0); // fields after the loop's alignment nop
+    out.countryId = pass[56];
+    out.warDb = reinterpret_cast<uint8_t**>(RelTarget(pass + 66, pass + 70));
+    out.countryWars = static_cast<size_t>(Disp32(pass + 82));
+    out.warId = pass[125];
+    size_t attackersCount = static_cast<size_t>(Disp32(pass + 143));
+    size_t attackersData = static_cast<size_t>(Disp32(pass + 157));
+    out.memberId = pass[164];
+    out.memberStride = pass[178];
+    out.warAttackers = static_cast<size_t>(Disp32(pass + 192));
+    out.warDefenders = static_cast<size_t>(Disp32(pass + 200));
+    size_t sideCount = pass[208], sideData = members[228];
+    out.countryPower = static_cast<size_t>(Disp32(members + 279));
+    if (RelTarget(pass + 34, pass + 38) != out.opportunistJoin ||
+        RelTarget(pass + 49, pass + 53) != out.opportunistJoin ||
+        static_cast<size_t>(Disp32(pass + 41)) != out.countryWarCount || attackersData != out.warAttackers + sideData ||
+        attackersCount != out.warAttackers + sideCount || members[233] != out.memberId ||
+        members[270] != out.countryId || sideData != 8 || sideCount != 0x14) {
         error = "IsReadyForWarWith's opportunist pass: its offsets don't agree";
         return false;
     }

@@ -115,6 +115,71 @@ struct BenchControls {
     uint8_t* setPaused = nullptr;
 };
 
+// CLoadGameView::LoadSave queues a CString path followed by a cloud/local flag on the idler.
+// UpdateInternal tests the string length, calls LoadSave and clears the request after it returns.
+struct BenchReload {
+    size_t path = 0;
+    using Assign = void* (*)(game::String*, const char*, size_t);
+    Assign assign = nullptr;
+};
+
+// 4.6.0's CLoadGameView instead builds a load request (two CStrings and a flag) on the stack and
+// passes it, with a save-info object of the view, to a loader on the in-game idler; there is no
+// pending path to write. The multi-run reload is not ported to that.
+inline bool IsLoadRequestBuild(const Image& img) {
+    return FindInCode(img, "44 88 75 ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9 74 13 4D 8D 85 ?? ?? ?? ?? 48 8D 54 24 20 E8", 2)
+               .size() == 1;
+}
+
+inline bool LocateBenchReload(const Image& img, BenchReload& out, std::string& error) {
+    if (IsLoadRequestBuild(img)) {
+        error = "this build loads saves through a load request; reloading between runs is not supported on it";
+        return false;
+    }
+    auto* queue = FindOne(img, "LoadGameView pending save",
+        "48 FF C3 80 3C 1A 00 75 F7 4C 8B C3 48 8D 8E ?? ?? ?? ?? E8 ?? ?? ?? ?? "
+        "0F B6 45 ?? 88 86 ?? ?? ?? ?? 48 83 7D", error);
+    if (!queue)
+        return false;
+    auto* take = FindOne(img, "UpdateInternal pending save",
+        "48 83 BE ?? ?? ?? ?? 00 74 ?? 80 BE ?? ?? ?? ?? 00 75 ?? 48 8D 96 ?? ?? ?? ?? "
+        "48 8B CE E8 ?? ?? ?? ?? C7 45 ?? 00 00 00 00", error);
+    if (!take)
+        return false;
+    auto path = Disp32(queue + 15);
+    if (path <= 0 || Disp32(take + 22) != path || Disp32(take + 3) != path + offsetof(game::String, size) ||
+        Disp32(queue + 30) != path + sizeof(game::String)) {
+        error = "the save dialog and game loop disagree on the pending save";
+        return false;
+    }
+    out = {static_cast<size_t>(path), reinterpret_cast<BenchReload::Assign>(RelTarget(queue + 20, queue + 24))};
+    return true;
+}
+
+// OnExecute_DebugDumpGamestate(SResult* out, const CPdxArray<CString>& args), the console's
+// debug_dumpgamestate [suffix], which the console refuses outside debug mode. It checks
+// g_CurrentInGameIdler's save manager, writes "save games/dump[_suffix].sav.txt" and waits for it,
+// then replies "Dump written: <path>"; the pattern ends at that string's movsd.
+constexpr char kDumpGamestate[] =
+    "48 89 5C 24 08 48 89 7C 24 10 55 48 8D 6C 24 ?? 48 81 EC ?? ?? ?? ?? 48 8B D9 33 FF 89 7D ?? 40 88 7D ?? "
+    "89 7D ?? 0F 57 C0 F3 0F 7F 45 ?? 66 0F 6F 0D ?? ?? ?? ?? F3 0F 7F 4D ?? 40 88 7D ?? 48 8B 05 ?? ?? ?? ?? "
+    "48 8B 88 ?? ?? ?? ?? 48 85 C9 0F 84 ?? ?? ?? ?? 39 7A 14 7E ?? 4C 8B 42 08 49 83 C0 10 49 83 78 18 10 72 ?? "
+    "4D 8B 00 EB ?? 4C 8B C7 48 8D 55 ?? E8 ?? ?? ?? ?? 90 89 7D ?? 48 89 7D ?? 48 C7 45 ?? 0F 00 00 00 "
+    "48 C7 45 ?? 0E 00 00 00 F2 0F 10 05";
+
+inline uint8_t* LocateGamestateDump(const Image& img, std::string& error) {
+    uint8_t* dump = FindOne(img, "OnExecute_DebugDumpGamestate", kDumpGamestate, error);
+    if (!dump)
+        return nullptr;
+    const size_t end = Parse(kDumpGamestate).size();
+    const char* reply = reinterpret_cast<const char*>(RelTarget(dump + end, dump + end + 4));
+    if (memcmp(reply, "Dump written: ", 14) != 0) {
+        error = "OnExecute_DebugDumpGamestate: unexpected reply text";
+        return nullptr;
+    }
+    return dump;
+}
+
 // The speed setter reads the pause flag and reads/writes the same speed field as CheckTick.
 constexpr char kBenchSetSpeed[] =
     "48 89 5C 24 08 57 48 83 EC 20 80 B9 ?? ?? ?? ?? 00 8B FA 48 8B D9 75 0D "

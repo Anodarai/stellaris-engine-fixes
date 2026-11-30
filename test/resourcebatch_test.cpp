@@ -29,7 +29,7 @@ bool __fastcall Valid(uint8_t* p) {
     return p[8] != 0;
 }
 bool __fastcall Available(uint8_t* p) {
-    return p[8] != 0;
+    return p[0x20] != 0;
 }
 void __fastcall Read(uint8_t* economy, void* table, int) {
     memcpy(resourceledger::Values(table), *reinterpret_cast<void**>(economy + 0x30), 32);
@@ -72,15 +72,18 @@ int main(int argc, char** argv) {
     auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 32768, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!code)
         return 2;
-    std::array<uint8_t, 64> economy{}, registry{};
-    std::array<uint8_t, 128> converter{};
-    std::array<std::array<uint8_t, 64>, 4> resources{};
+    bool is460 = l.indexedSituation != nullptr;
+    std::array<uint8_t, 64> economy{};
+    std::array<uint8_t, 0x70> registry{};
+    std::array<uint8_t, 0xa0> converter{};
+    std::array<std::array<uint8_t, 0x80>, 4> resources{};
     std::array<uint8_t*, 4> pointers{};
-    std::array<void*, 20> economyVT{}, converterVT{}, resourceVT{};
-    economyVT[18] = reinterpret_cast<void*>(&Read);
-    economyVT[19] = reinterpret_cast<void*>(&Write);
+    std::array<uint8_t, 0x80> nullEntry{};
+    std::array<void*, 21> economyVT{}, converterVT{}, resourceVT{};
+    economyVT[l.readSlot] = reinterpret_cast<void*>(&Read);
+    economyVT[l.writeSlot] = reinterpret_cast<void*>(&Write);
     converterVT[1] = reinterpret_cast<void*>(&Valid);
-    resourceVT[7] = reinterpret_cast<void*>(&Available);
+    resourceVT[l.availableSlot] = reinterpret_cast<void*>(&Available);
     Set(economy.data(), 0, economyVT.data());
     Set(economy.data(), l.converter, converter.data());
     Set(converter.data(), 0, converterVT.data());
@@ -88,12 +91,14 @@ int main(int argc, char** argv) {
         pointers[i] = resources[i].data();
         Set(pointers[i], 0, resourceVT.data());
         Set(pointers[i], l.resourceIndex, i);
-        pointers[i][8] = 1;
+        pointers[i][0x20] = 1;
     }
-    Set(registry.data(), 8, pointers.data());
-    Set(registry.data(), 0x14, 4);
+    Set(registry.data(), l.registryData, pointers.data());
+    Set(registry.data(), l.registryCount, 4);
     uint8_t* registryPointer = registry.data();
-    uint8_t* nullResource = pointers[0];
+    uint8_t* nullResource = nullEntry.data();
+    Set(nullResource, 0, resourceVT.data());
+    Set(nullResource, l.resourceIndex, -1);
     struct Binding {
         uint8_t* from;
         uint8_t* to;
@@ -111,7 +116,7 @@ int main(int argc, char** argv) {
     bind(reinterpret_cast<uint8_t*>(l.clamp), reinterpret_cast<void*>(&Clamp));
     bind(reinterpret_cast<uint8_t*>(l.situation), reinterpret_cast<void*>(&Situation));
     bind(l.convert, reinterpret_cast<void*>(&Convert));
-    bind(resourceledger::Relative(l.batches[0].at, 0x124), reinterpret_cast<void*>(&ConvertIndex));
+    bind(resourceledger::Relative(l.batches[0].at, is460 ? 0x118 : 0x124), reinterpret_cast<void*>(&ConvertIndex));
     // Fake __chkstk is safe for this four-resource fixture; RAX must retain allocation size.
     code[8000] = 0xc3;
     binds.push_back({resourceledger::Relative(l.batches[0].at, 0x58), code + 8000});
@@ -121,11 +126,19 @@ int main(int argc, char** argv) {
     l.clamp = Clamp;
     l.situation = Situation;
     l.allocatorVtable = code + 8240;
-    size_t sizes[] = {numericpatterns::kAddBatchSize, numericpatterns::kRemoveBatchSize, numericpatterns::kAddSize,
-                      numericpatterns::kRemoveSize};
-    uint8_t* sources[] = {l.batches[0].at, l.batches[1].at, l.add, l.remove};
-    for (int fn = 0; fn < 4; ++fn) {
+    using namespace numericpatterns;
+    size_t sizes[] = {is460 ? kAddBatch460Size : kAddBatchSize, is460 ? kRemoveBatch460Size : kRemoveBatchSize,
+                      kAddSize, kRemoveSize, kIndexedSituation460Size};
+    uint8_t* indexed = reinterpret_cast<uint8_t*>(l.indexedSituation);
+    uint8_t* sources[] = {l.batches[0].at, l.batches[1].at, l.add, l.remove, indexed};
+    if (is460) {
+        binds.push_back({indexed, code + 12288});
+        l.indexedSituation = reinterpret_cast<resourceledger::IndexedSituationFn>(code + 12288);
+    }
+    for (int fn = 0; fn < (is460 ? 5 : 4); ++fn) {
         auto from = sources[fn], p = code + fn * 1024;
+        if (fn == 4)
+            p = code + 12288;
         memcpy(p, from, sizes[fn]);
         for (size_t off = 0; off + 4 <= sizes[fn]; ++off)
             for (const auto& b : binds)
@@ -146,7 +159,9 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 4; ++i) {
             original[i] = fixed[i] = static_cast<int64_t>(rng() % 1000000000000ULL) - 100000000000LL;
             amounts[i] = static_cast<int64_t>(rng() % 10000000000ULL) - 5000000000LL;
-            pointers[i][8] = static_cast<uint8_t>(rng() % 2);
+            pointers[i][0x20] = static_cast<uint8_t>(rng() % 2);
+            if (is460)
+                pointers[i][l.unavailableFlag] = static_cast<uint8_t>(rng() % 2);
         }
         converter[8] = static_cast<uint8_t>(rng() % 2);
         bool remove = n % 2 != 0;
@@ -186,6 +201,9 @@ int main(int argc, char** argv) {
         Check(nativeEffects == effects,
               "native single-resource situation parity including a null update-table pointer");
     }
+    for (auto p : pointers)
+        if (is460)
+            p[l.unavailableFlag] = 0;
     converter[8] = 0;
     fixed.fill(INT64_MAX);
     amounts.fill(1);
@@ -194,7 +212,7 @@ int main(int argc, char** argv) {
     Check(fixed[0] == INT64_MAX, "batch addition saturates");
     converter[8] = 1;
     for (auto p : pointers)
-        p[8] = 1;
+        p[0x20] = 1;
     fixed.fill(-100);
     amounts.fill(INT64_MIN);
     started = false;
@@ -204,7 +222,7 @@ int main(int argc, char** argv) {
     // game's own code would write through it).
     converter[8] = 1;
     for (auto p : pointers)
-        p[8] = 1;
+        p[0x20] = 1;
     fixed.fill(1000);
     amounts.fill(5);
     Set(pointers[2], l.resourceIndex, 9);
@@ -238,10 +256,10 @@ int main(int argc, char** argv) {
     fixed.fill(1000);
     amounts.fill(5);
     effects.clear();
-    economyVT[18] = reinterpret_cast<void*>(&FaultingRead);
+    economyVT[l.readSlot] = reinterpret_cast<void*>(&FaultingRead);
     Check(!resourceledger::BatchHook(fallback, &l) && l.batchChecksOnly && fixed == untouched && effects.empty(),
           "a fault before any effect hands the batch to the game");
-    economyVT[18] = reinterpret_cast<void*>(&Read);
+    economyVT[l.readSlot] = reinterpret_cast<void*>(&Read);
     uint64_t batchesBefore = resourceledger::skippedBatches.load();
     skippedBefore = resourceledger::skipped.load();
     Check(!resourceledger::BatchHook(fallback, &l) && !resourceledger::RemoveBatchHook(fallback, &l) &&

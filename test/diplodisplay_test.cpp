@@ -34,11 +34,9 @@ int main(int argc, char** argv) {
         puts(error.c_str());
         return 1;
     }
-    auto baseRound = l.blocks[diplodisplay::kArguments].at;
     // Copy the native fixed-point rounding leaf selected independently through
     // its actual CALL in the base-weight tooltip's contribution path.
-    auto base = baseRound - 0x8e9;
-    auto rounding = numericdisplay::Call(base + 0xf03);
+    auto rounding = l.rounding;
     const char* expected = "48 8B 01 48 8D 88 B0 3C FF FF";
     Check(locate::MatchAt(rounding, locate::Parse(expected)), "rounded decimal helper call cross-check");
     auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
@@ -80,6 +78,10 @@ int main(int argc, char** argv) {
             }
             if (spec.source == 4)
                 c.rbx = uint64_t(raw) + 50000;
+            if (spec.source == 5) {
+                pointed = raw;
+                c.r12 = uint64_t(&pointed);
+            }
             calls = 0;
             bool changed = diplodisplay::Argument(c, &data);
             auto whole = diplodisplay::Rounded(raw);
@@ -92,18 +94,21 @@ int main(int argc, char** argv) {
         }
     }
     for (int64_t raw : {INT64_MAX, INT64_MIN, int64_t(150000)}) {
+        const size_t argument = l.borealis ? 0x50 : 0x40;
+        const size_t payload = l.borealis ? 0xd0 : 0xc0;
         numericpatch::Context c{};
         c.r12 = uint64_t(&raw);
         c.rbp = uint64_t(frame.data() + 0x80);
-        diplodisplay::BaseRound(c, nullptr);
-        *reinterpret_cast<int32_t*>(c.rbp + 0x40) = 5;
-        diplodisplay::BaseArgument(c, nullptr);
+        *reinterpret_cast<const int64_t**>(c.rbp + 0x138) = &raw;
+        l.blocks[diplodisplay::kArguments].handler(c, nullptr);
+        *reinterpret_cast<int32_t*>(c.rbp + argument) = 5;
+        l.blocks[diplodisplay::kArguments + 1].handler(c, nullptr);
         auto whole = diplodisplay::Rounded(raw);
         bool wide = whole < INT32_MIN || whole > INT32_MAX;
-        Check(*reinterpret_cast<int32_t*>(c.rbp + 0x40) == (wide ? 8 : 5),
+        Check(*reinterpret_cast<int32_t*>(c.rbp + argument) == (wide ? 8 : 5),
               "base tooltip promotes only oversized values");
         if (wide)
-            Check(*reinterpret_cast<int64_t*>(c.rbp + 0xc0) == whole * 32768,
+            Check(*reinterpret_cast<int64_t*>(c.rbp + payload) == whole * 32768,
                   "base tooltip stores full Q15 localization payload");
     }
     struct Stack {

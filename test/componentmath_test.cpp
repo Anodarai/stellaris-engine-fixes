@@ -37,6 +37,8 @@ int main(int argc, char** argv) {
         bindings.push_back({reinterpret_cast<const uint8_t*>(l.defines[i]), code + 12288 + i * 8});
         l.defines[i] = reinterpret_cast<int64_t*>(code + 12288 + i * 8);
     }
+    static_assert(numericpatterns::kWeaponDamageSize == numericpatterns::kWeaponDamage460Size);
+    static_assert(numericpatterns::kStrikeCraftDamageSize == numericpatterns::kStrikeCraftDamage460Size);
     const size_t sizes[] = {numericpatterns::kWeaponDamageSize, numericpatterns::kStrikeCraftDamageSize};
     memcpy(code + 8192, l.mean, numericpatterns::kComponentRangeMeanSize);
     for (int fn = 0; fn < 2; ++fn) {
@@ -72,12 +74,12 @@ int main(int argc, char** argv) {
             *const_cast<int64_t*>(l.defines[3]) = 0;
         for (auto object : {weapon.data(), strike.data()})
             for (size_t o = 0x11c8; o < 0x1330; o += 8)
-                Set(object, o, int64_t(rng() % 250000) - 10000);
-        Set(weapon.data(), 0x11f8, int64_t(100000));
-        Set(strike.data(), 0x11c8, int(rng() % 20));
-        Set(strike.data(), 0x11e8, int64_t(rng() % 200000) + 100000);
-        weapon[0x1330] = rng() % 4;
-        strike[0x11e0] = rng() % 4;
+                Set(object, o - l.fieldShift, int64_t(rng() % 250000) - 10000);
+        Set(weapon.data(), 0x11f8 - l.fieldShift, int64_t(100000));
+        Set(strike.data(), 0x11c8 - l.fieldShift, int(rng() % 20));
+        Set(strike.data(), 0x11e8 - l.fieldShift, int64_t(rng() % 200000) + 100000);
+        weapon[0x1330 - l.fieldShift] = rng() % 4;
+        strike[0x11e0 - l.fieldShift] = rng() % 4;
         for (int fn = 0; fn < 2; ++fn) {
             auto object = fn ? strike.data() : weapon.data();
             bool weighted = n % 2 != 0;
@@ -99,30 +101,30 @@ int main(int argc, char** argv) {
     }
     // Exercise the preserved coarse and split divide branches with small final quotients.
     for (int64_t denominator : {int64_t(200000), int64_t(10000000001LL), INT64_MAX}) {
-        Set(strike.data(), 0x1250, INT64_MAX / 8);
-        Set(strike.data(), 0x1258, int64_t(0));
-        Set(strike.data(), 0x11c8, 1);
-        Set(strike.data(), 0x11e8, denominator);
+        Set(strike.data(), 0x1250 - l.fieldShift, INT64_MAX / 8);
+        Set(strike.data(), 0x1258 - l.fieldShift, int64_t(0));
+        Set(strike.data(), 0x11c8 - l.fieldShift, 1);
+        Set(strike.data(), 0x11e8 - l.fieldShift, denominator);
         int64_t native;
         reinterpret_cast<Fn>(code + 4096)(strike.data(), &native, false);
         Check(native == componentmath::Damage(l, strike.data(), true, false).Clamp(),
               "large native component divide rounding");
     }
     weapon.fill(0);
-    Set(weapon.data(), 0x1218, INT64_MAX);
-    Set(weapon.data(), 0x1220, INT64_MAX);
-    Set(weapon.data(), 0x11e0, int64_t(1000000));
-    Set(weapon.data(), 0x11f8, int64_t(100000));
+    Set(weapon.data(), 0x1218 - l.fieldShift, INT64_MAX);
+    Set(weapon.data(), 0x1220 - l.fieldShift, INT64_MAX);
+    Set(weapon.data(), 0x11e0 - l.fieldShift, int64_t(1000000));
+    Set(weapon.data(), 0x11f8 - l.fieldShift, int64_t(100000));
     Check(componentmath::Damage(l, weapon.data(), false, false).Clamp() == INT64_MAX,
           "range mean keeps oversized damage positive");
-    Set(weapon.data(), 0x1258, int64_t(0));
+    Set(weapon.data(), 0x1258 - l.fieldShift, int64_t(0));
     Check(componentmath::Damage(l, weapon.data(), false, true).Zero(),
           "zero weapon weight cancels oversized base damage");
     strike.fill(0);
-    Set(strike.data(), 0x1250, INT64_MAX);
-    Set(strike.data(), 0x1258, INT64_MAX);
-    Set(strike.data(), 0x11c8, INT32_MAX);
-    Set(strike.data(), 0x11e8, int64_t(100000));
+    Set(strike.data(), 0x1250 - l.fieldShift, INT64_MAX);
+    Set(strike.data(), 0x1258 - l.fieldShift, INT64_MAX);
+    Set(strike.data(), 0x11c8 - l.fieldShift, INT32_MAX);
+    Set(strike.data(), 0x11e8 - l.fieldShift, int64_t(100000));
     Check(componentmath::Damage(l, strike.data(), true, false).Clamp() == INT64_MAX,
           "wide strike-craft count and damage");
     printf("component damage: 32000 native fixtures, split/coarse division and extreme means/counts; %d failures\n",

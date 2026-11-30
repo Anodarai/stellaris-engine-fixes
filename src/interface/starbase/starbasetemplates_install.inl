@@ -8,7 +8,7 @@ void InstallStarbaseTemplates(HMODULE self, const locate::Image& image) {
     }
     std::string error;
     auto& reader = g_starbaseTemplateReader;
-    if (!starbasetemplates::LocateSelection(image, reader.selection, error) ||
+    if (!guislots::Locate(image, error) || !starbasetemplates::LocateSelection(image, reader.selection, error) ||
         !starbasetemplates::LocateConstruction(image, reader.construction, error) ||
         !starbasetemplates::LocateState(image, reader.fields, error)) {
         Log(LogLevel::Warn, "starbase_templates", "%s; disabled", error.c_str());

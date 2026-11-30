@@ -40,9 +40,16 @@ struct Locations {
     numericpatch::Block blocks[3];
 };
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
-    auto p = locate::FindOne(image, "income forecast arithmetic", numericpatterns::kForecast, error);
-    if (!p)
+    auto old = locate::FindInCode(image, numericpatterns::kForecast, 2);
+    auto current = locate::FindInCode(image, numericpatterns::kForecast460, 2);
+    if (old.size() + current.size() != 1) {
+        error = old.empty() && current.empty() ? "income forecast arithmetic: not found"
+                                              : "income forecast arithmetic: more than one match";
         return false;
+    }
+    auto p = old.empty() ? current.front() : old.front();
+    // The surrounding frame and register allocation changed in 4.6.0; these three spans
+    // retained their offsets, operands and continuations.
     const size_t offsets[] = {0x115, 0x34f, 0x442}, stolen[] = {8, 8, 8}, spans[] = {0x71, 8, 8};
     numericpatch::Handler handlers[] = {Combined, Difference, Negation};
     for (int i = 0; i < 3; ++i) {

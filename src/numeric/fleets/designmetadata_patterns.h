@@ -9,4 +9,8 @@ constexpr char kDesignSectionDescriptionHash[] =
     "89 45 27 44 8B C6 48 8B D6 48 63 B7 9C 01 00 00 85 F6 7E 2C 48 8B 8F 90 01 00 00 48 83 C1 08 44 "
     "8B 55 EF 39 41 38 ";
 constexpr size_t kDesignSectionDescriptionHashSize = 38;
+constexpr char kDesignSectionDescriptionHash460[] =
+    "89 45 07 44 8B C3 48 8B D3 48 63 9F 9C 01 00 00 85 DB 7E 2C 48 8B 8F 90 01 00 00 48 83 C1 08 44 "
+    "8B 55 CF 39 41 38 ";
+constexpr size_t kDesignSectionDescriptionHash460Size = 38;
 } // namespace numericpatterns

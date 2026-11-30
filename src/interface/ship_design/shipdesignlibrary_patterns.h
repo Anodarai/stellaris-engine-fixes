@@ -30,7 +30,7 @@ inline constexpr size_t kLoadDesignLength = 0x300;
 // potential/possible triggers and limits and writes the game's own reason.
 inline constexpr char kComponentAllowed[] =
     "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 30 41 0F B6 80 94 00 00 00 49 8B E9 49 8B D8 "
-    "48 8B FA 48 8B F1 3A 82 E0 01 00 00 74 04 3C 0B 75 14 41 0F B6 80 95 00 00 00 3A 82 E1 01 00 00 74 08 "
+    "48 8B FA 48 8B F1 3A 82 ?? ?? 00 00 74 04 3C 0B 75 14 41 0F B6 80 95 00 00 00 3A 82 ?? ?? 00 00 74 08 "
     "3C 04 74 04 32 C0 EB 32 48 8B 05 ?? ?? ?? ?? 83 B8 60 01 00 00 00 75 20 E8 ?? ?? ?? ?? "
     "8B 96 B0 00 00 00 4C 8B CB 4C 8B C0 48 89 6C 24 20 48 8B CF E8";
 inline constexpr size_t kAllowedIdler = 0x4f, kAllowedStage = 0x5d, kAllowedCanBuild = 118;
@@ -45,10 +45,10 @@ inline constexpr size_t kAllowedIdler = 0x4f, kAllowedStage = 0x5d, kAllowedCanB
 inline constexpr char kSetComponent[] =
     "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 41 56 41 57 48 8B EC 48 83 EC 50 4D 8B F9 49 8B F8 "
     "48 8B D9 48 81 C1 D8 00 00 00 E8 ?? ?? ?? ?? 48 8B F0 4C 8B 50 08 48 63 55 40 48 8D 0C 92 48 C1 E1 04 "
-    "49 03 8A 70 08 00 00 45 33 C0 48 63 50 24 85 D2 0F 8E ?? ?? ?? ?? 4C 8B 58 18 44 8B 51 30 4C 8B CA "
+    "49 03 8A ?? ?? 00 00 45 33 C0 48 63 50 24 85 D2 0F 8E ?? ?? ?? ?? 4C 8B 58 18 44 8B 51 30 4C 8B CA "
     "33 D2 49 8B CB 0F 1F 80 00 00 00 00 48 8B 01 44 39 50 38 74 14 41 FF C0 48 FF C2 48 83 C1 08 49 3B D1 "
     "7C E8 E9 ?? ?? ?? ?? 41 83 F8 FF 0F 84 ?? ?? ?? ?? 49 63 C0 4D 8B C7 48 8B D7 49 8B 0C C3 "
-    "E8 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 48 8D 8B D8 00 00 00 E8 ?? ?? ?? ?? 48 8B 87 48 08 00 00";
+    "E8 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 48 8D 8B D8 00 00 00 E8 ?? ?? ?? ?? 48 8B 87 ?? ?? 00 00";
 inline constexpr size_t kSetComponentStage = 0x2c, kSetComponentSection = 0xa5, kSetComponentResources = 0xad,
                         kSetComponentRecalc = 0xb9;
 
@@ -76,12 +76,25 @@ inline constexpr char kSectionPrereqs[] =
     "89 4C 24 20 0F 57 C0 F3 0F 7F 44 24 28 66 0F 6F 05 ?? ?? ?? ?? F3 0F 7F 44 24 40 88 4C 24 30 "
     "48 8B 98 28 02 00 00 48 63 80 34 02 00 00";
 
+// 4.6.0: the same function with the section template's fields 0x48 further on (prereqs +0x260:
+// nodes +0x270, count +0x27c). Masked, the pattern also matches two other functions.
+inline constexpr char kSectionPrereqs460[] =
+    "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 50 48 8B F2 48 8B C1 83 B9 7C 02 00 00 00 74 ?? 33 C9 "
+    "89 4C 24 20 0F 57 C0 F3 0F 7F 44 24 28 66 0F 6F 05 ?? ?? ?? ?? F3 0F 7F 44 24 40 88 4C 24 30 "
+    "48 8B 98 70 02 00 00 48 63 80 7C 02 00 00";
+inline constexpr size_t kPrereqCount = 0x17; // disp32 of `cmp [rcx+count],0`
+inline constexpr size_t kPrereqCount45 = 0x234;
+
+// CSectionEntry's component-set button (a lambda of its constructor, GOG PDB): the designer's
+// _pCurrentSelectedComponentSet's _Components (data +10, count +17).
+inline constexpr char kSetComponentsLoop[] = "4D 8B B7 40 01 00 00 48 8B 9F ?? ?? 00 00 48 63 87 ?? ?? 00 00 48 8D 34 C3";
+
 // CShipDesign::CreateGrowthStages(design, const CShipSize*): reads TGameDatabase<CShipSizeDatabase>::
 // _pInstance (data +0x50, count +0x5c). Must be the function kNewDesign calls.
 inline constexpr char kCreateGrowthStages[] =
-    "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 8B 82 C8 00 00 00 48 8B DA 48 C1 E8 13 48 8B F1 A8 01 74 ?? "
-    "48 8B 3D ?? ?? ?? ?? 4C 63 57 5C";
-inline constexpr size_t kGrowthSizeDb = 0x26;
+    "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 8B 82 ?? ?? 00 00 48 8B DA 48 C1 E8 13 48 8B F1 A8 01 74 ?? "
+    "48 8B 3D ?? ?? ?? ?? 4C 63 57 ??";
+inline constexpr size_t kGrowthSizeDb = 0x26, kGrowthSizeDbCount = 0x2d; // count: disp8 of movsxd r10,[rdi+N]
 
 // CSectionInstanceEntry::ChangeSection (+0x23 into the function): GetGrowthStage(designer+0xd8, entry's stage),
 // then the loop over CShipDesignTemplatesDatabase::_pInstance's _SectionTemplates (data +8, count +0x14).
@@ -90,8 +103,13 @@ inline constexpr char kChangeSection[] =
     "FF C9 8B 83 10 0B 00 00 85 C0 79 0E C7 83 10 0B 00 00 00 00 00 00 33 C0 EB 0C 3B C1 7E 08 89 8B 10 0B 00 00 "
     "8B C1 89 83 2C 05 00 00 49 8B 4C 24 78 48 81 C1 D8 00 00 00 41 8B 94 24 ?? ?? ?? ?? E8 ?? ?? ?? ?? "
     "4C 8B 68 08 48 8D 05 ?? ?? ?? ?? 48 89 45 ?? 48 C7 45 ?? 00 00 00 00 48 C7 45 ?? 00 00 00 00 33 DB "
-    "48 8B 05 ?? ?? ?? ?? 4C 8B 78 08 48 63 40 14";
-inline constexpr size_t kChangeSectionStage = 0x64, kChangeSectionTemplates = 0x8c;
+    "48 8B 05 ?? ?? ?? ?? 4C 8B 78 ?? 48 63 40 ??";
+inline constexpr size_t kChangeSectionStage = 0x64, kChangeSectionTemplates = 0x8c,
+                        kChangeSectionData = 0x93; // disp8 of mov r15,[rax+N]: _SectionTemplates' data
+// In kComponentAllowed: the component's _eSlotSize, 0x40 after its _Key (GOG PDB; 4.6.0 0x228/0x1e8).
+inline constexpr size_t kAllowedSlotSize = 0x2a, kComponentKeyBeforeSlotSize = 0x40;
+// In kSetComponent: the ship size's _SectionSlots data (4.5.x 0x870, 4.6.0 0xa38).
+inline constexpr size_t kSetComponentSlots = 0x46;
 
 // Fields (GOG PDB, CShipDesignerBase and the design types; Steam and GOG share them).
 inline constexpr size_t kDesignerType = 0xa4;        // _ShipDesignerType: 0 ships, 1 creatures
@@ -124,6 +142,27 @@ inline constexpr size_t kSetKey = 0x8, kSetComponents = 0xb8, kSetComponentCount
 // component templates; each a CPdxArray (data +8, count +0x14).
 inline constexpr size_t kTemplatesSections = 0x0, kTemplatesSets = 0x18;
 inline constexpr size_t kTemplatesComponentArrays[] = {0x30, 0x48, 0x60};
+// 4.6.0: section templates, component sets and component templates share a database-object base
+// with the key CString first, at +0x10, and the file it came from at +0x40. Read in the running game
+// (2026-11-30): "ai_large_warship_key", "DARK_MATTER_DEFLECTOR", "SMALL_DARK_MATTER_DEFLECTOR". The
+// key hashes the game compares (+0x1b0, +0x218) are separate fields; the key strings did not move with them.
+inline constexpr size_t kObjectKey460 = 0x10;
+
+// The fields of the game's design types that 4.6.0 moved, read from the matched instructions in
+// Locate. Defaults are the 4.5.x layout (GOG 4.5.2 PDB). Evidence: re/ship_design_library.md.
+struct DesignLayout {
+    size_t componentKey = kComponentKey;
+    size_t sectionKey = kSectionKey, sectionSlots = kSectionSlots, sectionSlotCount = kSectionSlotCount;
+    size_t sectionSizes = kSectionSizes, sectionSizeCount = kSectionSizeCount, sectionAllSizes = kSectionAllSizes;
+    size_t sectionFits = kSectionFits, sectionFitCount = kSectionFitCount;
+    size_t shipSizeSlots = kShipSizeSlots, shipSizeSlotCount = kShipSizeSlotCount;
+    size_t shipSizeRequiredSets = kShipSizeRequiredSets, shipSizeRequiredSetCount = kShipSizeRequiredSetCount;
+    size_t shipSizeDbData = kShipSizeDbData, shipSizeDbCount = kShipSizeDbCount;
+    size_t setKey = kSetKey, setComponents = kSetComponents, setComponentCount = kSetComponentCount;
+    size_t templatesSections = kTemplatesSections, templatesSets = kTemplatesSets;
+    size_t templatesComponentArrays[3] = {kTemplatesComponentArrays[0], kTemplatesComponentArrays[1],
+                                          kTemplatesComponentArrays[2]};
+};
 
 struct Locations {
     uint8_t* designCtor = nullptr; // CShipDesign::CShipDesign(this)
@@ -143,6 +182,7 @@ struct Locations {
     uint8_t* sectionPrereqs = nullptr;      // CSectionTemplate::HasPrerequisites
     uint8_t** shipSizes = nullptr;          // &TGameDatabase<CShipSizeDatabase>::_pInstance
     uint8_t** templates = nullptr;          // &CShipDesignTemplatesDatabase::_pInstance
+    DesignLayout layout;
 };
 
 inline bool Locate(const locate::Image& image, Locations& out, std::string& error) {
@@ -159,8 +199,9 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
     f.setSection =
         setComponent ? locate::FindOne(image, "CShipDesigner::SetSectionTemplateOnSlot", kSetSection, error) : nullptr;
     f.popupOk = f.setSection ? locate::FindOne(image, "CPopupMessageOK::CPopupMessageOK", kPopupOk, error) : nullptr;
-    f.sectionPrereqs =
-        f.popupOk ? locate::FindOne(image, "CSectionTemplate::HasPrerequisites", kSectionPrereqs, error) : nullptr;
+    f.sectionPrereqs = f.popupOk ? locate::FindOneOf(image, "CSectionTemplate::HasPrerequisites", kSectionPrereqs,
+                                                     kSectionPrereqs460, error)
+                                 : nullptr;
     auto* growth = f.sectionPrereqs
                        ? locate::FindOne(image, "CShipDesign::CreateGrowthStages", kCreateGrowthStages, error)
                        : nullptr;
@@ -187,6 +228,44 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
         return false;
     }
     f.rolePicker = call(role, 13);
+    auto* setLoop = locate::FindOne(image, "CSectionEntry component set loop", kSetComponentsLoop, error);
+    if (!setLoop)
+        return false;
+    // The layout, from the instructions above. Each type moved as one block in 4.6.0 [V]:
+    // CComponentTemplate's key with its slot size, CSectionTemplate's fields with its prereqs (+0x48),
+    // CShipSize's required sets 0x58 after its section slots, CComponentSet's key 0xb0 before its
+    // components, and the templates database's arrays together (+0x18).
+    DesignLayout& l = f.layout;
+    l.componentKey = size_t(locate::Disp32(allowed + kAllowedSlotSize)) - kComponentKeyBeforeSlotSize;
+    const size_t section = size_t(locate::Disp32(f.sectionPrereqs + kPrereqCount)) - kPrereqCount45;
+    l.sectionKey = kSectionKey + section;
+    l.sectionSlots = kSectionSlots + section, l.sectionSlotCount = kSectionSlotCount + section;
+    l.sectionSizes = kSectionSizes + section, l.sectionSizeCount = kSectionSizeCount + section;
+    l.sectionAllSizes = kSectionAllSizes + section;
+    l.sectionFits = kSectionFits + section, l.sectionFitCount = kSectionFitCount + section;
+    l.shipSizeSlots = size_t(locate::Disp32(setComponent + kSetComponentSlots));
+    l.shipSizeSlotCount = l.shipSizeSlots + 0xc;
+    l.shipSizeRequiredSets = l.shipSizeSlots + (kShipSizeRequiredSets - kShipSizeSlots);
+    l.shipSizeRequiredSetCount = l.shipSizeRequiredSets + 0xc;
+    l.shipSizeDbCount = growth[kGrowthSizeDbCount];
+    l.shipSizeDbData = l.shipSizeDbCount - 0xc;
+    l.setComponents = size_t(locate::Disp32(setLoop + 10));
+    l.setComponentCount = size_t(locate::Disp32(setLoop + 17));
+    l.setKey = l.setComponents - (kSetComponents - kSetKey);
+    if (section != 0) // 4.6.0
+        l.sectionKey = l.setKey = l.componentKey = kObjectKey460;
+    const size_t db = size_t(change[kChangeSectionData]) - 8;
+    l.templatesSections = kTemplatesSections + db;
+    l.templatesSets = kTemplatesSets + db;
+    for (int i = 0; i < 3; ++i)
+        l.templatesComponentArrays[i] = kTemplatesComponentArrays[i] + db;
+    if ((section == 0 && (l.componentKey < 0x100 || l.componentKey > 0x400)) || section > 0x200 || l.shipSizeSlots < 0x800 ||
+        l.shipSizeSlots > 0x1000 || l.shipSizeDbCount != l.shipSizeDbData + 0xc ||
+        size_t(change[kChangeSectionData + 4]) != db + 0x14 || l.setComponentCount != l.setComponents + 0xc ||
+        l.setComponents < kSetComponents || l.setComponents > 0x400) {
+        error = "ship design layout read from the designer's code is out of range";
+        return false;
+    }
     // Cross-checks: the same idler, the same stage getter, the growth function that OnClick calls.
     if (f.createGrowthStages != growth || global(allowed, kAllowedIdler) != f.idler ||
         call(change, kChangeSectionStage) != f.growthStage) {

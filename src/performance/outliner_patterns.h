@@ -148,6 +148,8 @@ constexpr char kMegaEntryCall[] = "49 8B 07 8B D6 49 8B CF FF 90 ?? ?? ?? ?? 48 
 
 // UpdateEntry's first 14 bytes (moved by the hook): mov [rsp+18h],rbx; push rbp/rsi/rdi/r12/r13/r14
 constexpr char kMegaEntryPrologue[] = "48 89 5C 24 18 55 56 57 41 54 41 55 41 56";
+// 4.6.0: mov [rsp+18h],rbx; mov [rsp+20h],rsi; push rbp/rdi/r12 (also 14 bytes)
+constexpr char kMegaEntryPrologue460[] = "48 89 5C 24 18 48 89 74 24 20 55 57 41 54";
 
 constexpr size_t kMegaEntryStolenBytes = 14;
 
@@ -162,6 +164,23 @@ constexpr char kMegaName[] =
 constexpr char kMegaTypeId[] = "8B 52 ?? 48 8B 86 ?? ?? ?? ?? 8B 48 ??";
 
 constexpr size_t kMegaEntrySearch = 0x200;
+
+// 4.6.0 no longer inlines the name: UpdateEntry calls CMegaStructure::GetLocalizedName(mega, out, false):
+//   +0 xor r8d,r8d  +3 lea rdx,[rsp+N]  +8 mov rcx,rsi  +11 call GetLocalizedName  +16 nop  +17 mov rdx,rax
+constexpr char kMegaNameCall460[] = "45 33 C0 48 8D 54 24 ?? 48 8B CE E8 ?? ?? ?? ?? 90 48 8B D0 48 8B CB E8";
+
+// GetLocalizedName's body after `mov rbx,rdx`:
+//   +0 xor esi,esi  +2 mov [rsp+N],esi  +6 cmp [rcx+customFlag],rsi  +13 jne customName
+//   +19 mov rax,[rcx+type]  +26 test r8b,r8b  +29 je plain ... plain: +57 lea rdx,[rsp+N]  +62 mov rcx,rax
+//   +65 call CMegaStructureType::GetName
+constexpr char kMegaLocalizedName460[] =
+    "33 F6 89 74 24 ?? 48 39 B1 ?? ?? ?? ?? 0F 85 ?? ?? ?? ?? 48 8B 81 ?? ?? ?? ?? 45 84 C0 74 ?? "
+    "44 8B 81 ?? ?? ?? ?? 48 8D 54 24 ?? 48 8B C8 E8 ?? ?? ?? ?? 90 8D 7E 01 EB ?? 48 8D 54 24 ?? 48 8B C8 E8";
+
+// The custom name branch: add rcx,customName; call CPersistentName::BuildString
+constexpr char kMegaCustomName460[] = "48 81 C1 ?? ?? ?? ?? E8";
+
+constexpr size_t kMegaLocalizedSearch = 0x80;
 
 // Fills `out` for the megastructure outliner (independent of Locate); false and `error` on failure.
 inline bool LocateMega(const Image& img, MegaLocations& out, std::string& error) {
@@ -196,7 +215,8 @@ inline bool LocateMega(const Image& img, MegaLocations& out, std::string& error)
     if (!call)
         return false;
     out.entryUpdate = RelTarget(call + 21, call + 25);
-    if (!MatchAt(out.entryUpdate, Parse(kMegaEntryPrologue))) {
+    const bool inlinedName = MatchAt(out.entryUpdate, Parse(kMegaEntryPrologue));
+    if (!inlinedName && !MatchAt(out.entryUpdate, Parse(kMegaEntryPrologue460))) {
         error = "COutlinerMemberMegastructure::UpdateEntry: unexpected prologue";
         return false;
     }
@@ -210,13 +230,32 @@ inline bool LocateMega(const Image& img, MegaLocations& out, std::string& error)
     }
     out.typeIdOffset = ids[12];
 
-    uint8_t* name = in("UpdateEntry name", out.entryUpdate, kMegaEntrySearch, kMegaName);
-    if (!name)
-        return false;
-    out.megaCustomNameFlag = static_cast<size_t>(Disp32(name + 3));
-    out.megaTypeOffset = static_cast<size_t>(Disp32(name + 17));
-    out.typeGetName = RelTarget(name + 22, name + 26);
-    out.megaCustomName = static_cast<size_t>(Disp32(name + 40));
+    if (inlinedName) {
+        uint8_t* name = in("UpdateEntry name", out.entryUpdate, kMegaEntrySearch, kMegaName);
+        if (!name)
+            return false;
+        out.megaCustomNameFlag = static_cast<size_t>(Disp32(name + 3));
+        out.megaTypeOffset = static_cast<size_t>(Disp32(name + 17));
+        out.typeGetName = RelTarget(name + 22, name + 26);
+        out.megaCustomName = static_cast<size_t>(Disp32(name + 40));
+    } else {
+        uint8_t* nameCall = in("UpdateEntry GetLocalizedName call", out.entryUpdate, kMegaEntrySearch, kMegaNameCall460);
+        if (!nameCall)
+            return false;
+        uint8_t* localized = RelTarget(nameCall + 12, nameCall + 16);
+        uint8_t* name = in("CMegaStructure::GetLocalizedName", localized, kMegaLocalizedSearch, kMegaLocalizedName460);
+        if (!name)
+            return false;
+        out.megaCustomNameFlag = static_cast<size_t>(Disp32(name + 9));
+        out.megaTypeOffset = static_cast<size_t>(Disp32(name + 22));
+        out.typeGetName = RelTarget(name + 66, name + 70);
+        uint8_t* custom = RelTarget(name + 15, name + 19);
+        if (!MatchAt(custom, Parse(kMegaCustomName460))) {
+            error = "CMegaStructure::GetLocalizedName: unexpected custom name branch";
+            return false;
+        }
+        out.megaCustomName = static_cast<size_t>(Disp32(custom + 3));
+    }
     if (static_cast<size_t>(Disp32(ids + 6)) != out.megaTypeOffset) {
         error = "UpdateEntry reads the megastructure type at two different offsets";
         return false;

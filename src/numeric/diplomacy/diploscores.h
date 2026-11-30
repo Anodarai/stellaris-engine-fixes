@@ -26,6 +26,12 @@ struct Locations {
     const float* growth = nullptr;
     uint8_t **countryDb = nullptr, **nullCountry = nullptr;
     size_t technologies = 0, technologyCount = 0, income = 0, jobPops = 0, jobPopCount = 0, happiness = 0;
+    size_t techValue = 0x68, techRepeat = 0x588;
+    size_t resourceList = 8, resourceCount = 0x14, resourceIndex = 0x18, ratioNumerator = 0x160, ratioDenominator = 0x158;
+    size_t jobOwnerModule = 0xaa8, jobOwnerFlags = 0x928;
+    size_t module = 0x2a90, moduleValid = 0x80, relations = 0x2b78, finalWeight = 0x2f70;
+    size_t voters = 0x38, voterCount = 0x44, loans = 0x30d8, loanCount = 0x30e4;
+    bool borealis = false;
 };
 inline bool VirtualPredicate(uint8_t* object, size_t slot) {
     return reinterpret_cast<Predicate>(Read<uint8_t*>(Read<uint8_t*>(object, 0), slot))(object);
@@ -42,10 +48,10 @@ inline Integer Technology(const Locations& l, uint8_t* country) {
     for (int i = 0; i < count; ++i) {
         auto entry = entries + size_t(i) * 40;
         auto tech = Read<uint8_t*>(entry, 16);
-        auto value = DecimalToBinary(Integer(Read<int>(entry, 8)) * Integer(Read<int64_t>(tech, 0x68)));
+        auto value = DecimalToBinary(Integer(Read<int>(entry, 8)) * Integer(Read<int64_t>(tech, l.techValue)));
         if (!value.Positive())
             continue;
-        if (Read<int>(tech, 0x588) < 0)
+        if (Read<int>(tech, l.techRepeat) < 0)
             value = (value * Integer(*l.repeatWeight)).FloorDivide(Integer(32768));
         total += value * Integer(32768) / divisor;
     }
@@ -66,10 +72,10 @@ inline Integer ResourceRatio(int64_t numerator, int64_t denominator) {
 }
 inline Integer Economic(const Locations& l, uint8_t* country) {
     auto manager = *l.resources;
-    int count = Read<int>(manager, 0x14);
+    int count = Read<int>(manager, l.resourceCount);
     if (count < 0)
         throw std::runtime_error("invalid resource count");
-    auto entries = Read<uint8_t**>(manager, 8);
+    auto entries = Read<uint8_t**>(manager, l.resourceList);
     auto table = Read<uint8_t*>(country, l.income);
     int tableCount = Read<int>(table, 12);
     if (tableCount < 0)
@@ -79,10 +85,10 @@ inline Integer Economic(const Locations& l, uint8_t* country) {
         auto resource = entries[i];
         if (!l.eligible(resource, country))
             continue;
-        int index = Read<int>(resource, 0x18);
+        int index = Read<int>(resource, l.resourceIndex);
         int64_t income = index < 0 || index >= tableCount ? *l.missingResource
                                                           : Read<int64_t>(Read<uint8_t*>(table, 0), size_t(index) * 8);
-        auto ratio = ResourceRatio(Read<int64_t>(resource, 0x160), Read<int64_t>(resource, 0x158));
+        auto ratio = ResourceRatio(Read<int64_t>(resource, l.ratioNumerator), Read<int64_t>(resource, l.ratioDenominator));
         auto product = DecimalToBinary(ratio) * DecimalToBinary(Integer(income));
         total += product.FloorDivide(Integer(32768)) * Integer(32768) / divisor;
     }
@@ -93,7 +99,7 @@ inline Integer Job(const Locations& l, uint8_t* job, uint8_t* pop) {
         return Integer();
     auto owner = Read<uint8_t*>(job, 0x18);
     if (VirtualPredicate(owner, 8) &&
-        (VirtualPredicate(Read<uint8_t*>(owner, 0xaa8), 8) || !(Read<uint32_t>(owner, 0x928) & 8)))
+        (VirtualPredicate(Read<uint8_t*>(owner, l.jobOwnerModule), 8) || !(Read<uint32_t>(owner, l.jobOwnerFlags) & 8)))
         return Integer();
     int count = Read<int>(job, l.jobPopCount);
     if (count < 0)
@@ -114,13 +120,13 @@ inline Integer Job(const Locations& l, uint8_t* job, uint8_t* pop) {
     return total;
 }
 inline Integer Loan(const Locations& l, uint8_t* country, uint8_t* lender, int32_t amount) {
-    auto module = Read<uint8_t*>(country, 0x2a90);
-    if (!VirtualPredicate(module, 0x80))
+    auto module = Read<uint8_t*>(country, l.module);
+    if (!VirtualPredicate(module, l.moduleValid))
         module = *l.nullModule;
-    auto relation = l.relation(Read<uint8_t*>(module, 0x10) + 0x2b78, lender);
+    auto relation = l.relation(Read<uint8_t*>(module, 0x10) + l.relations, lender);
     if (Read<int>(relation, 0x108) < amount)
         return Integer();
-    return Integer(amount) * Integer(*l.favorFactor) * Integer(Read<int64_t>(lender, 0x2f70)) / Integer(100000);
+    return Integer(amount) * Integer(*l.favorFactor) * Integer(Read<int64_t>(lender, l.finalWeight)) / Integer(100000);
 }
 struct LoanEntry {
     uint32_t country, padding = 0;
@@ -138,10 +144,10 @@ inline Loans TotalLoans(const Locations& l, uint8_t* country, uint8_t* resolutio
     Loans result;
     if (l.blocked(resolution, country))
         return result;
-    int voters = Read<int>(resolution, 0x44), borrowed = Read<int>(country, 0x30e4);
+    int voters = Read<int>(resolution, l.voterCount), borrowed = Read<int>(country, l.loanCount);
     if (voters < 0 || borrowed < 0)
         throw std::runtime_error("invalid loan/voter count");
-    auto ids = Read<uint32_t*>(resolution, 0x38);
+    auto ids = Read<uint32_t*>(resolution, l.voters);
     auto present = [&](uint8_t* object) {
         auto id = Read<uint32_t>(object, 0x20);
         for (int i = 0; i < voters; ++i)
@@ -150,7 +156,7 @@ inline Loans TotalLoans(const Locations& l, uint8_t* country, uint8_t* resolutio
         return false;
     };
     bool side = present(country);
-    auto rows = Read<uint8_t*>(country, 0x30d8);
+    auto rows = Read<uint8_t*>(country, l.loans);
     uint8_t* row = nullptr;
     for (int i = 0; i < borrowed; ++i)
         if (Read<uint32_t>(rows + size_t(i) * 48, 8) == Read<uint32_t>(resolution, 8)) {
@@ -172,7 +178,7 @@ inline Loans TotalLoans(const Locations& l, uint8_t* country, uint8_t* resolutio
         auto lender = ResolveCountry(l, id);
         if (present(lender) == side)
             continue;
-        auto value = Integer(Read<int>(entry, 8)) * Integer(*l.favorFactor) * Integer(Read<int64_t>(lender, 0x2f70)) /
+        auto value = Integer(Read<int>(entry, 8)) * Integer(*l.favorFactor) * Integer(Read<int64_t>(lender, l.finalWeight)) /
                      Integer(100000);
         if (value.Zero())
             continue;
@@ -265,12 +271,23 @@ inline uint8_t* Relative(uint8_t* p, size_t offset) {
     return locate::RelTarget(p + offset, p + offset + 4);
 }
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
-    const char* patterns[] = {numericpatterns::kTechScore, numericpatterns::kEconomicScore, numericpatterns::kJobWeight,
-                              numericpatterns::kLoanWeight, numericpatterns::kTotalLoanWeight};
+    using namespace numericpatterns;
+    auto legacy = locate::FindInCode(image, kTechScore, 2);
+    auto current = locate::FindInCode(image, kTechScore460, 2);
+    if (legacy.size() + current.size() != 1) {
+        error = legacy.empty() && current.empty() ? "diplomatic technology score: not found"
+                                                  : "diplomatic technology score: ambiguous";
+        return false;
+    }
+    l.borealis = !current.empty();
+    const char* patterns[] = {l.borealis ? kEconomicScore460 : kEconomicScore, l.borealis ? kJobWeight460 : kJobWeight,
+                              l.borealis ? kLoanWeight460 : kLoanWeight,
+                              l.borealis ? kTotalLoanWeight460 : kTotalLoanWeight};
     numericpatch::Handler handlers[] = {Hook<0>, Hook<1>, Hook<2>, Hook<3>, TotalLoansHook};
     for (size_t i = 0; i < kBlockCount; ++i) {
         auto& b = l.blocks[i];
-        b.at = locate::FindOne(image, "diplomatic score producer", patterns[i], error);
+        b.at = i ? locate::FindOne(image, "diplomatic score producer", patterns[i - 1], error)
+                 : l.borealis ? current.front() : legacy.front();
         if (!b.at)
             return false;
         b.stolen = b.span = i == 0 ? 11 : 5;
@@ -310,6 +327,29 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
         Relative(total, 0x404) != reinterpret_cast<uint8_t*>(l.nullCountry)) {
         error = "loan helpers disagree about factors or country references";
         return false;
+    }
+    if (l.borealis) {
+        l.techValue = locate::Disp32(tech + 0x6f);
+        l.techRepeat = locate::Disp32(tech + 0xb7);
+        l.resourceCount = economy[0x2d];
+        l.resourceList = economy[0x63];
+        l.resourceIndex = economy[0x7e];
+        l.ratioDenominator = locate::Disp32(economy + 0xb2);
+        l.ratioNumerator = locate::Disp32(economy + 0xbc);
+        l.jobOwnerModule = locate::Disp32(job + 0x44);
+        l.jobOwnerFlags = locate::Disp32(job + 0x58);
+        l.module = locate::Disp32(loan + 0x1d);
+        l.moduleValid = locate::Disp32(loan + 0x2c);
+        l.relations = locate::Disp32(loan + 0x4e);
+        l.finalWeight = locate::Disp32(loan + 0x11d);
+        l.voterCount = total[0x3e];
+        l.voters = total[0x53];
+        l.loanCount = locate::Disp32(total + 0x6e);
+        l.loans = locate::Disp32(total + 0x8b);
+        if (locate::Disp32(total + 0x296) != l.finalWeight) {
+            error = "loan helpers disagree about the lender weight";
+            return false;
+        }
     }
     return true;
 }

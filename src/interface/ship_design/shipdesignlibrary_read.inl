@@ -83,7 +83,7 @@ bool ReadOpenDesign(uint8_t* designer, sdl::Design& d, std::string& error) {
             continue;
         sdl::Section s;
         s.slot = DesignKey(section, sdl::kSectionSlotKey);
-        s.section = DesignKey(type, sdl::kSectionKey);
+        s.section = DesignKey(type, g_designLib.layout.sectionKey);
         if (s.slot.empty() || s.section.empty())
             continue;
         int n = 0;
@@ -95,14 +95,14 @@ bool ReadOpenDesign(uint8_t* designer, sdl::Design& d, std::string& error) {
             auto* component = ReadField<uint8_t*>(entry, sdl::kEntryTemplate);
             if (!slot || !component)
                 continue;
-            sdl::Component part{DesignKey(slot, sdl::kComponentSlotKey), DesignKey(component, sdl::kComponentKey)};
+            sdl::Component part{DesignKey(slot, sdl::kComponentSlotKey), DesignKey(component, g_designLib.layout.componentKey)};
             if (!part.slot.empty() && !part.component.empty())
                 s.components.push_back(std::move(part));
         }
         d.sections.push_back(std::move(s));
     }
     int sets = 0, required = 0;
-    auto** setList = DesignArray<uint8_t*>(size, sdl::kShipSizeRequiredSets, sdl::kShipSizeRequiredSetCount, sets,
+    auto** setList = DesignArray<uint8_t*>(size, g_designLib.layout.shipSizeRequiredSets, g_designLib.layout.shipSizeRequiredSetCount, sets,
                                            sdl::kMaxRequired);
     auto** chosen =
         DesignArray<uint8_t*>(stage, sdl::kStageRequired, sdl::kStageRequiredCount, required, sdl::kMaxRequired);
@@ -111,7 +111,7 @@ bool ReadOpenDesign(uint8_t* designer, sdl::Design& d, std::string& error) {
         auto* component = ReadField<uint8_t*>(chosen, size_t(i) * 8);
         if (!set || !component)
             continue;
-        sdl::Required r{DesignKey(set, sdl::kSetKey), DesignKey(component, sdl::kComponentKey)};
+        sdl::Required r{DesignKey(set, g_designLib.layout.setKey), DesignKey(component, g_designLib.layout.componentKey)};
         if (!r.set.empty() && !r.component.empty())
             d.required.push_back(std::move(r)); // the null template has no key
     }

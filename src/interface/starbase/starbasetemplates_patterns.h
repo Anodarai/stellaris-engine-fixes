@@ -6,7 +6,7 @@ inline constexpr char kComponentCommand[] =
     "20 8B F2 4D 8B F9 48 8B 15 ?? ?? ?? ?? 49 8B E8 4C 8B F1 48 85 D2 74 2D 45 8B 80 98 "
     "00 00 00 41 8B C0 25 FF FF FF 00 3B 42 20 73 19 8B C8 48 8B 42 18 48 03 C9 48 8B 5C "
     "C8 08 48 85 DB 74 06 44 39 43 18 74 07 48 8B 1D ?? ?? ?? ?? 48 8B 03 48 8B CB FF 50 "
-    "20 84 C0 74 1E 48 8B 83 68 01 00 00 8B 88 10 05 00 00 48 C1 E9 12 F6 C1 01 74 08 8B "
+    "20 84 C0 74 1E 48 8B 83 68 01 00 00 8B 88 ?? ?? 00 00 48 C1 E9 12 F6 C1 01 74 08 8B "
     "BB 04 01 00 00 EB 06 8B BD 80 08 00 00 BB FF FF FF FF 48 85 ED 74 03 8B 5D 08 B9 20 "
     "00 00 00 E8 ?? ?? ?? ?? 8B 4C 24 60 33 D2 48 89 44 24 40 48 8B 6C 24 50 4C 89 78 08 "
     "89 4C 24 44 89 5C 24 40 48 8B 4C 24 40 48 8B 5C 24 48 48 89 48 10 48 8D 0D ?? ?? ?? "
@@ -18,7 +18,7 @@ inline constexpr char kUpgradeCommand[] =
     "F9 48 8B 15 ?? ?? ?? ?? 49 8B E8 4C 8B F1 48 85 D2 74 2D 45 8B 80 98 00 00 00 41 8B "
     "C0 25 FF FF FF 00 3B 42 20 73 19 8B C8 48 8B 42 18 48 03 C9 48 8B 5C C8 08 48 85 DB "
     "74 06 44 39 43 18 74 07 48 8B 1D ?? ?? ?? ?? 48 8B 03 48 8B CB FF 50 20 84 C0 74 1E "
-    "48 8B 83 68 01 00 00 8B 88 10 05 00 00 48 C1 E9 12 F6 C1 01 74 08 8B BB 04 01 00 00 "
+    "48 8B 83 68 01 00 00 8B 88 ?? ?? 00 00 48 C1 E9 12 F6 C1 01 74 08 8B BB 04 01 00 00 "
     "EB 06 8B BD 80 08 00 00 BB FF FF FF FF 48 85 ED 74 03 8B 5D 08 B9 18 00 00 00 E8 ?? "
     "?? ?? ?? 48 89 44 24 40 48 8D 0D ?? ?? ?? ?? 48 8B 6C 24 50 33 D2 4C 89 78 08 89 58 "
     "10 48 8B 5C 24 48 48 89 08 48 8D 0D ?? ?? ?? ?? 49 89 0E 41 C7 46 08 FF FF FF FF 41 "
@@ -26,7 +26,7 @@ inline constexpr char kUpgradeCommand[] =
     "49 8B C6 41 89 76 28 48 8B 74 24 58 41 89 7E 2C 48 83 C4 20 41 5F 41 5E 5F C3 ";
 inline constexpr char kModuleFinished[] =
     "48 89 5C 24 10 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 10 FF FF FF 48 81 EC F0 "
-    "01 00 00 41 0F B6 D8 4C 8B F1 45 33 FF 44 89 BD 40 01 00 00 48 8B 15 ?? ?? ?? ?? 48 "
+    "01 00 00 41 0F B6 D8 4C 8B ?? 45 33 ?? 44 89 ?? 40 01 00 00 48 8B 15 ?? ?? ?? ?? 48 "
     "85 D2 74 2A 44 8B 41 10 41 8B C0 25 FF FF FF 00 3B 42 20 73 19 8B C8 48 03 C9 48 8B "
     "42 18 48 8B 7C C8 08 48 85 FF 74 06 44 39 47 08 74 07 ";
 inline constexpr char kBuildingFinished[] =
@@ -38,7 +38,7 @@ inline constexpr char kQueueWalk[] =
     "40 53 57 48 83 EC 28 48 8B 15 ?? ?? ?? ?? 48 8B F9 48 85 D2 74 2D 44 8B 81 98 00 00 "
     "00 41 8B C0 25 FF FF FF 00 3B 42 20 73 19 8B C8 48 8B 42 18 48 03 C9 48 8B 5C C8 08 "
     "48 85 DB 74 06 44 39 43 18 74 07 48 8B 1D ?? ?? ?? ?? 48 8B 03 48 8B CB FF 50 20 84 "
-    "C0 74 1E 48 8B 83 68 01 00 00 8B 88 10 05 00 00 48 C1 E9 12 F6 C1 01 74 08 8B 9B 04 "
+    "C0 74 1E 48 8B 83 68 01 00 00 8B 88 ?? ?? 00 00 48 C1 E9 12 F6 C1 01 74 08 8B 9B 04 "
     "01 00 00 EB 06 8B 9F 80 08 00 00 48 89 6C 24 40 8B CB 48 89 74 24 50 4C 89 74 24 58 "
     "4C 89 7C 24 20 E8 ?? ?? ?? ?? 84 C0 0F 85 FF 00 00 00 48 8B 15 ?? ?? ?? ?? 48 85 D2 "
     "74 24 8B C3 25 FF FF FF 00 3B 42 20 73 18 8B C8 48 8B 42 18 48 03 C9 48 8B 74 C8 08 "
@@ -70,7 +70,7 @@ inline constexpr char kCanUpgrade[] =
     "8B 12 4C 8B 40 20 48 8B CB E8 ?? ?? ?? ?? 90 48 83 7D 3F 10 72 0F 83 7D 17 01 74 09 "
     "48 8B 4D 27 E8 ?? ?? ?? ?? 66 0F 6F 05 ?? ?? ?? ?? F3 0F 7F 45 37 C6 45 27 00 48 83 "
     "7D 0F 10 72 0F 83 7D E7 01 74 09 48 8B 4D F7 E8 ?? ?? ?? ?? 40 32 FF 48 8B 8E 90 08 "
-    "00 00 4C 3B F1 0F 84 23 01 00 00 48 8B 89 00 01 00 00 48 8B 01 FF 50 08 84 C0 0F 85 "
+    "00 00 4C 3B F1 0F 84 23 01 00 00 48 8B 89 ?? ?? 00 00 48 8B 01 FF 50 08 84 C0 0F 85 "
     "0E 01 00 00 48 85 DB 0F 84 97 01 00 00 BA 01 00 00 00 48 8B CB E8 ?? ?? ?? ?? 48 8D "
     "05 ?? ?? ?? ?? 48 89 45 C7 C7 45 CF 1C 00 00 00 C6 45 D3 00 0F 28 45 C7 66 0F 7F 45 "
     "D7 45 33 C9 45 33 C0 48 8D 55 D7 48 8D 4D C7 E8 ?? ?? ?? ?? 90 0F 10 08 66 0F 6F C1 "
@@ -80,12 +80,12 @@ inline constexpr char kCanUpgrade[] =
     "50 10 48 83 7A 18 10 72 03 48 8B 12 4C 8B 40 20 48 8B CB E8 ?? ?? ?? ?? 90 48 83 7D "
     "3F 10 72 0F 83 7D 17 01 74 09 48 8B 4D 27 E8 ?? ?? ?? ?? 66 0F 6F 05 ?? ?? ?? ?? F3 "
     "0F 7F 45 37 C6 45 27 00 48 83 7D 0F 10 0F 82 A8 00 00 00 83 7D E7 01 0F 84 9E 00 00 "
-    "00 48 8B 4D F7 E8 ?? ?? ?? ?? 40 32 FF 40 0F B6 C7 E9 94 00 00 00 4D 8B BE F8 00 00 "
+    "00 48 8B 4D F7 E8 ?? ?? ?? ?? 40 32 FF 40 0F B6 C7 E9 94 00 00 00 4D 8B BE ?? ?? 00 "
     "00 48 8B CE E8 ?? ?? ?? ?? 48 8B D0 49 8B CF E8 ?? ?? ?? ?? 84 C0 74 74 48 8B CE E8 "
     "?? ?? ?? ?? 48 8B D0 4C 8B C3 49 8B CF E8 ?? ?? ?? ?? 84 C0 75 08 48 85 DB 74 55 40 "
     "32 FF 48 8B CE E8 ?? ?? ?? ?? 48 8B D0 4C 8B C3 49 8B CF E8 ?? ?? ?? ?? 84 C0 75 08 "
     "48 85 DB 74 33 40 32 FF 48 8B 8E 90 08 00 00 4C 3B F1 74 1E 4C 8B C3 48 8B D6 48 8B "
-    "89 00 01 00 00 E8 ?? ?? ?? ?? 84 C0 75 08 48 85 DB 74 09 40 32 FF 40 0F B6 C7 EB 02 "
+    "89 ?? ?? 00 00 E8 ?? ?? ?? ?? 84 C0 75 08 48 85 DB 74 09 40 32 FF 40 0F B6 C7 EB 02 "
     "32 C0 4C 8D 9C 24 A0 00 00 00 49 8B 5B 20 49 8B 73 28 49 8B 7B 30 49 8B E3 41 5F 41 "
     "5E 5D C3 ";
 inline constexpr char kOccupation[] =
@@ -115,6 +115,28 @@ inline constexpr char kReadBuilding[] =
     "?? ?? 85 C0 75 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 5C 24 30 48 83 C4 20 5F C3 ";
 inline constexpr char kReadLevel[] =
     "40 53 48 83 EC 20 4C 8B CA 48 8B D9 41 81 E8 3F 3A 00 00 74 2D 48 8B CA 41 83 F8 10 "
+    "74 0A 48 83 C4 20 5B E9 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 4B 08 "
+    "48 89 41 08 48 83 C4 20 5B C3 48 8B 51 08 49 8B C9 48 83 C2 10 48 83 C4 20 5B E9 ?? "
+    "?? ?? ?? ";
+// 4.6.0 renumbered the lexer tokens (0x2C69/0xDD6 -> 0x2C8E/0xDF0, 0x3A3F -> 0x3A7E) and the
+// enum each reader compares (module 0x0D -> 0x0E, building 0x0E -> 0x0F, level 0x10 -> 0x11).
+// Exact variants rather than masks: masked, the module and building readers are identical.
+inline constexpr char kReadModule460[] =
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B DA 48 8B F9 41 81 E8 8E 2C 00 00 74 5A 41 81 E8 "
+    "F0 0D 00 00 74 37 48 8B CA 41 83 F8 0E 74 0F 48 8B 5C 24 30 48 83 C4 20 5F E9 ?? ?? "
+    "?? ?? 48 8B 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 4F 08 48 89 41 08 48 8B 5C 24 30 48 "
+    "83 C4 20 5F C3 48 8B 51 08 48 8B CB 48 83 C2 10 48 8B 5C 24 30 48 83 C4 20 5F E9 ?? "
+    "?? ?? ?? 4C 8B 41 08 48 8D 15 ?? ?? ?? ?? 48 8B 8B 88 02 00 00 49 83 C0 14 E8 ?? ?? "
+    "?? ?? 85 C0 75 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 5C 24 30 48 83 C4 20 5F C3 ";
+inline constexpr char kReadBuilding460[] =
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B DA 48 8B F9 41 81 E8 8E 2C 00 00 74 5A 41 81 E8 "
+    "F0 0D 00 00 74 37 48 8B CA 41 83 F8 0F 74 0F 48 8B 5C 24 30 48 83 C4 20 5F E9 ?? ?? "
+    "?? ?? 48 8B 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 4F 08 48 89 41 08 48 8B 5C 24 30 48 "
+    "83 C4 20 5F C3 48 8B 51 08 48 8B CB 48 83 C2 10 48 8B 5C 24 30 48 83 C4 20 5F E9 ?? "
+    "?? ?? ?? 4C 8B 41 08 48 8D 15 ?? ?? ?? ?? 48 8B 8B 88 02 00 00 49 83 C0 14 E8 ?? ?? "
+    "?? ?? 85 C0 75 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 5C 24 30 48 83 C4 20 5F C3 ";
+inline constexpr char kReadLevel460[] =
+    "40 53 48 83 EC 20 4C 8B CA 48 8B D9 41 81 E8 7E 3A 00 00 74 2D 48 8B CA 41 83 F8 11 "
     "74 0A 48 83 C4 20 5B E9 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 4B 08 "
     "48 89 41 08 48 83 C4 20 5B C3 48 8B 51 08 49 8B C9 48 83 C2 10 48 83 C4 20 5B E9 ?? "
     "?? ?? ?? ";
@@ -148,13 +170,13 @@ inline constexpr char kLevelSlotType[] =
     "45 85 C0 78 25 44 3B 81 ?? ?? 00 00 7D 1C 49 63 C0 48 8D 14 40 48 C1 E2 04 48 03 91 ?? ?? 00 "
     "00 48 8B CB E8";
 // CStarbaseComponent<T>::GetName(CString* out, const CStarbase*) (GOG PDB; one body for modules
-// and buildings): the triggered _Name (+0xb0, count +0xc4) with a starbase, else the
+// and buildings): the triggered _Name (+0xb0, count +0xc4; 4.6.0 +0xe8, +0xfc) with a starbase, else the
 // localisation of "sm_" + key.
 inline constexpr char kComponentName[] =
     "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 4C 89 74 24 20 55 48 8D AC 24 90 FE FF FF 48 81 "
     "EC 70 02 00 00 49 8B F0 48 8B FA 48 8B D9 45 33 F6 44 89 74 24 30 4D 85 C0 0F 84 ?? ?? ?? ?? "
-    "44 39 B1 C4 00 00 00 0F 84 ?? ?? ?? ?? 48 8D 4D 00 E8 ?? ?? ?? ?? 90 8B 46 08 48 C7 45 08 00 "
-    "00 02 00 89 45 10 4C 89 75 14 4C 89 75 1C 48 8D 8B B0 00 00 00";
+    "44 39 B1 ?? 00 00 00 0F 84 ?? ?? ?? ?? 48 8D 4D 00 E8 ?? ?? ?? ?? 90 8B 46 08 48 C7 45 08 00 "
+    "00 02 00 89 45 10 4C 89 75 14 4C 89 75 1C 48 8D 8B ?? 00 00 00";
 // Inside it: the key (+0x10) and the "sm_" literal (operand +7).
 inline constexpr char kComponentNamePrefix[] = "4C 8D 41 10 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 68 E8";
 inline constexpr size_t kComponentNameSize = 0x2e3;

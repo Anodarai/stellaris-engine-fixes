@@ -87,8 +87,9 @@ int main(int argc, char** argv) {
         puts(error.c_str());
         return 1;
     }
-    Check(found.hull == 0xa40 && found.current[0] == 0xa50 && found.current[1] == 0xa48 &&
-              found.maximumPoints[0] == 0xf08,
+    size_t fieldShift = found.fleet.boundedHealthConversion ? 0xc0 : 0;
+    Check(found.hull == 0xa40 + fieldShift && found.current[0] == 0xa50 + fieldShift &&
+              found.current[1] == 0xa48 + fieldShift && found.maximumPoints[0] == 0xf08 + fieldShift,
           "derived point fields");
     auto l = found;
     Fixture f(l);

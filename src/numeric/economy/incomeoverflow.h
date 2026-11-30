@@ -36,12 +36,23 @@ inline uint8_t* Relative(uint8_t* p, size_t offset) {
     return locate::RelTarget(p + offset, p + offset + 4);
 }
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
-    auto p = locate::FindOne(image, "complete income target", numericpatterns::kIncomeScaling, error);
-    auto scaling = locate::FindOne(image, "income scaling subplans", numericpatterns::kScalingSubplans, error);
-    if (!p || !scaling)
+    using namespace numericpatterns;
+    auto old = locate::FindInCode(image, kIncomeScaling, 2);
+    auto current = locate::FindInCode(image, kIncomeScaling460, 2);
+    if (old.size() + current.size() != 1) {
+        error = old.empty() && current.empty() ? "complete income target: not found"
+                                              : "complete income target: more than one match";
+        return false;
+    }
+    bool is460 = !current.empty();
+    auto p = is460 ? current.front() : old.front();
+    auto scaling = locate::FindOne(image, "income scaling subplans", is460 ? kScalingSubplans460 : kScalingSubplans,
+                                   error);
+    if (!scaling)
         return false;
     l.calculate = p;
-    const size_t operands[] = {0x7e, 0x1b5, 0x2b0, 0x382};
+    // The base-table loads grew by six bytes. Alignment before the first loop absorbs the growth.
+    const size_t operands[] = {is460 ? 0x84u : 0x7eu, 0x1b5, 0x2b0, 0x382};
     for (int i = 0; i < 4; ++i)
         l.lists[i] = reinterpret_cast<ListFn>(Relative(p, operands[i]));
     if (reinterpret_cast<uint8_t*>(l.lists[1]) != scaling || Relative(p, 0xb3) != p || Relative(p, 0x1e6) != p ||
@@ -49,10 +60,10 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
         error = "income target recursion/list cross-check failed";
         return false;
     }
-    l.baseData = p[0x64];
-    l.baseCount = p[0x60];
+    l.baseData = is460 ? locate::Disp32(p + 0x67) : p[0x64];
+    l.baseCount = is460 ? locate::Disp32(p + 0x60) : p[0x60];
     l.allocator = Relative(p, 0x55);
-    l.assign = reinterpret_cast<AssignFn>(Relative(p, 0x68));
+    l.assign = reinterpret_cast<AssignFn>(Relative(p, is460 ? 0x6e : 0x68));
     l.free = reinterpret_cast<FreeFn>(Relative(p, 0x133));
     if (Relative(p, 0x294) != reinterpret_cast<uint8_t*>(l.free) ||
         Relative(p, 0x369) != reinterpret_cast<uint8_t*>(l.free) ||

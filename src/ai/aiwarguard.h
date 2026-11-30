@@ -6,7 +6,6 @@
 
 namespace aiwarguard {
 
-constexpr uint32_t kDeclareWar = 0x2d52;
 constexpr uint32_t kPreparing = 4;
 constexpr uint32_t kNeedStrategicWarData = 0x100;
 constexpr size_t kScoreStolen = 15;
@@ -23,6 +22,7 @@ struct Locations {
     uint8_t relationCountry = 0;
     uint8_t countryId = 0;
     uint32_t aiFlags = 0;
+    uint32_t declareWar = 0;
 };
 
 inline bool Locate(const locate::Image& image, Locations& out, std::string& error) {
@@ -35,17 +35,27 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
     const auto lookup = one("war score's target lookup",
                             "48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 45 8B 40 ?? 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? "
                             "8B C8 48 8B 42 18 48 03 C9 48 8B 7C C8 08 48 85 FF 74 ?? 44 39 47 ?? 74 ?? "
-                            "48 8B 3D ?? ?? ?? ?? 48 8B 87 ?? ?? ?? ?? 0F B6 48 48 C0 E9 07");
+                            "48 8B 3D ?? ?? ?? ?? 48 8B 87 ?? ?? ?? ??");
     if (!lookup)
         return false;
-    const auto factoryCall =
-        one("CreateDiplomaticAction's factory call",
-            "8B 49 50 E8 ?? ?? ?? ?? 48 8B D8 48 85 C0 74 ?? 4C 8B 08 4C 8B C7 48 8B D6 48 8B C8 41 FF 51 38");
+    const bool borealis = locate::MatchAt(lookup + 68, locate::Parse("0F B6 88 80 00 00 00 C0 E9 07"));
+    if (!borealis && !locate::MatchAt(lookup + 68, locate::Parse("0F B6 48 48 C0 E9 07"))) {
+        error = "war score's target flags have an unexpected layout";
+        return false;
+    }
+    const auto factoryCall = one(
+        "CreateDiplomaticAction's factory call",
+        borealis ? "8B 89 88 00 00 00 E8 ?? ?? ?? ?? 48 8B D8 48 85 C0 74 ?? 4C 8B 08 4C 8B C7 48 8B D6 48 8B C8 "
+                   "41 FF 51 38"
+                 : "8B 49 50 E8 ?? ?? ?? ?? 48 8B D8 48 85 C0 74 ?? 4C 8B 08 4C 8B C7 48 8B D6 48 8B C8 41 FF 51 38");
     if (!factoryCall)
         return false;
+    // The Borealis factory maps 0x2d7e to the action that calls the native declaration rule.
     const auto warCase = one("CreateEmptyAction's declare-war case",
-                             "B9 90 00 00 00 E8 ?? ?? ?? ?? 48 8B F8 48 89 45 ?? BA 52 2D 00 00 48 8B C8 "
-                             "E8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 07 48 8D 4F 50 E8");
+                             borealis ? "B9 90 00 00 00 E8 ?? ?? ?? ?? 48 8B F8 48 89 45 ?? BA 7E 2D 00 00 48 8B C8 "
+                                        "E8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 07 48 8D 4F 50 E8"
+                                      : "B9 90 00 00 00 E8 ?? ?? ?? ?? 48 8B F8 48 89 45 ?? BA 52 2D 00 00 48 8B C8 "
+                                        "E8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 07 48 8D 4F 50 E8");
     if (!warCase)
         return false;
     const auto toggle = one("CAIPrepareWarCommand::Execute's preparation flag",
@@ -67,7 +77,8 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
         }
         return false;
     };
-    const auto factory = locate::RelTarget(factoryCall + 4, factoryCall + 8);
+    const auto factoryJump = factoryCall + (borealis ? 6 : 3);
+    const auto factory = locate::RelTarget(factoryJump + 1, factoryJump + 5);
     const auto vtable = locate::RelTarget(warCase + 33, warCase + 37);
     const auto countryDb = locate::RelTarget(lookup + 3, lookup + 7);
     if (lookup != score + 0x35 || !inSection(image.code, factory, 1) || warCase < factory ||
@@ -112,7 +123,8 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
            reinterpret_cast<uint8_t**>(countryDb),
            lookup[15],
            lookup[51],
-           static_cast<uint32_t>(flags)};
+           static_cast<uint32_t>(flags),
+           static_cast<uint32_t>(locate::Disp32(warCase + 18))};
     return true;
 }
 

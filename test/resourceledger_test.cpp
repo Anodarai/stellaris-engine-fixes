@@ -22,7 +22,7 @@ void Jump(uint8_t* p, const void* target) {
     memcpy(p + 6, &target, 8);
 }
 struct Fixture {
-    std::array<uint8_t, 128> converter{};
+    std::array<uint8_t, 0xa0> converter{};
     std::array<std::array<uint8_t, 64>, 4> resources{};
     std::array<uint8_t, 4 * 0x38> records{};
     std::array<uint64_t, 8> pairs{};
@@ -57,15 +57,18 @@ int main(int argc, char** argv) {
         puts(error.c_str());
         return 1;
     }
-    Check(l.resourceIndex == 0x18 && l.conversions == 0x50 && l.conversionCount == 0x5c && l.country == 0x10,
+    bool is460 = l.indexedSituation != nullptr;
+    Check(l.resourceIndex == (is460 ? 0x08 : 0x18) && l.conversions == (is460 ? 0x88 : 0x50) &&
+              l.conversionCount == (is460 ? 0x94 : 0x5c) && l.country == 0x10,
           "derived fields");
     auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
     if (!code)
         return 2;
-    memcpy(code, l.convert, numericpatterns::kConvertSize);
+    size_t size = is460 ? numericpatterns::kConvert460Size : numericpatterns::kConvertSize;
+    memcpy(code, l.convert, size);
     // Only external references in this leaf routine are reads of the immutable zero constant.
     int relocations = 0;
-    for (size_t i = 0; i + 7 < numericpatterns::kConvertSize; ++i) {
+    for (size_t i = 0; i + 7 < size; ++i) {
         if ((code[i] == 0x48 || code[i] == 0x4c) && code[i + 1] == 0x8d && (code[i + 2] & 0xc7) == 5) {
             Relative(code + i + 3, code + 4096);
             ++relocations;
@@ -90,7 +93,10 @@ int main(int argc, char** argv) {
         resourceledger::Convert(l, fixed.converter.data(), &fixed.table, fixed.resources[0].data(), amount);
         Check(old.values == fixed.values, "ordinary signed converter parity");
     }
-    fixed.records[l.recordFlags] = 0;
+    old.records[l.recordFlags] = fixed.records[l.recordFlags] = 0;
+    old.values[0] = INT64_MAX - 5;
+    original(old.converter.data(), &old.table, old.resources[0].data(), -10);
+    Check(old.values[0] == INT64_MIN + 4, "native stockpile addition still wraps");
     fixed.values[0] = INT64_MAX - 5;
     resourceledger::Convert(l, fixed.converter.data(), &fixed.table, fixed.resources[0].data(), -10);
     Check(fixed.values[0] == INT64_MAX, "negative removal saturates before addition");

@@ -15,6 +15,7 @@ using ConvertFn = void(__fastcall*)(uint8_t*, void*, uint8_t*, int64_t);
 using ClampFn = void(__fastcall*)(uint8_t*, void*);
 // The optional fifth argument points to a table of pending situation updates.
 using SituationFn = void(__fastcall*)(uint8_t*, uint8_t*, uint8_t*, int64_t, void*);
+using IndexedSituationFn = void(__fastcall*)(uint8_t*, uint8_t*, int, int64_t, void*);
 constexpr size_t kStolen = 15;
 struct Locations {
     uint8_t *add = nullptr, *remove = nullptr, *convert = nullptr;
@@ -22,7 +23,10 @@ struct Locations {
     void* allocatorVtable = nullptr;
     ClampFn clamp = nullptr;
     SituationFn situation = nullptr;
+    IndexedSituationFn indexedSituation = nullptr;
     size_t resourceIndex = 0, converter = 0, country = 0;
+    size_t registryData = 8, registryCount = 0x14, unavailableFlag = 0, availableSlot = 0x38 / 8;
+    size_t readSlot = 0x90 / 8, writeSlot = 0x98 / 8;
     size_t conversions = 0, conversionCount = 0;
     size_t recordSize = 0, recordFlags = 0, pairs = 0, pairCount = 0;
     uint8_t** nullResource = nullptr;
@@ -37,13 +41,19 @@ inline uint8_t* Relative(uint8_t* p, size_t operand) {
 }
 inline bool Locate(const locate::Image& image, Locations& loc, std::string& error) {
     using namespace numericpatterns;
-    loc.add = locate::FindOne(image, "stockpile AddResource", kAdd, error);
-    if (!loc.add)
+    auto old = locate::FindInCode(image, kAdd, 2);
+    auto current = locate::FindInCode(image, kAdd460, 2);
+    if (old.size() + current.size() != 1) {
+        error = old.empty() && current.empty() ? "stockpile AddResource: not found"
+                                              : "stockpile AddResource: more than one match";
         return false;
-    loc.remove = locate::FindOne(image, "stockpile RemoveResource", kRemove, error);
+    }
+    bool is460 = !current.empty();
+    loc.add = is460 ? current.front() : old.front();
+    loc.remove = locate::FindOne(image, "stockpile RemoveResource", is460 ? kRemove460 : kRemove, error);
     if (!loc.remove)
         return false;
-    loc.convert = locate::FindOne(image, "resource converter", kConvert, error);
+    loc.convert = locate::FindOne(image, "resource converter", is460 ? kConvert460 : kConvert, error);
     if (!loc.convert)
         return false;
     uint8_t* a = loc.add;
@@ -61,18 +71,21 @@ inline bool Locate(const locate::Image& image, Locations& loc, std::string& erro
     loc.resourceIndex = a[0xeb];
     loc.converter = a[0xbe];
     loc.country = a[0x126];
-    loc.conversions = loc.convert[0x66];
-    loc.conversionCount = loc.convert[0x58];
-    loc.recordSize = loc.convert[0x62];
-    loc.recordFlags = loc.convert[0x6f];
-    loc.pairs = loc.convert[0x91];
-    loc.pairCount = loc.convert[0x95];
-    if (loc.resourceIndex != loc.convert[0xb] || a[0xeb] >= 128 || loc.conversions >= 128 ||
-        loc.conversionCount >= 128) {
+    loc.registryCount = a[0x2e];
+    loc.readSlot = locate::Disp32(a + 0xb7) / 8;
+    loc.writeSlot = locate::Disp32(a + 0x183) / 8;
+    auto c = loc.convert;
+    loc.conversions = is460 ? locate::Disp32(c + 0x69) : c[0x66];
+    loc.conversionCount = is460 ? locate::Disp32(c + 0x58) : c[0x58];
+    loc.recordSize = c[is460 ? 0x65 : 0x62];
+    loc.recordFlags = c[is460 ? 0x75 : 0x6f];
+    loc.pairs = c[is460 ? 0x97 : 0x91];
+    loc.pairCount = c[is460 ? 0x9b : 0x95];
+    if (loc.resourceIndex != c[0xb] || a[0xeb] >= 128) {
         error = "resource/converter layout disagreement";
         return false;
     }
-    const char* batchPatterns[] = {kAddBatch, kRemoveBatch};
+    const char* batchPatterns[] = {is460 ? kAddBatch460 : kAddBatch, is460 ? kRemoveBatch460 : kRemoveBatch};
     for (int i = 0; i < 2; ++i) {
         auto& b = loc.batches[i];
         b.at = locate::FindOne(image, "batch stockpile", batchPatterns[i], error);
@@ -85,7 +98,25 @@ inline bool Locate(const locate::Image& image, Locations& loc, std::string& erro
     }
     // Both batch prologues begin with one complete five-byte home-slot store.
     auto batch = loc.batches[0].at;
-    loc.nullResource = reinterpret_cast<uint8_t**>(Relative(batch, 0x143));
+    if (is460) {
+        auto indexed = locate::FindOne(image, "indexed stockpile situation", kIndexedSituation460, error);
+        if (!indexed)
+            return false;
+        if (Relative(batch, 0x175) != indexed || Relative(loc.batches[1].at, 0x1d6) != indexed ||
+            Relative(indexed, 0x6b) != reinterpret_cast<uint8_t*>(loc.situation) ||
+            Relative(indexed, 0x25) != reinterpret_cast<uint8_t*>(loc.resources) || indexed[0x2c] != loc.registryCount ||
+            Relative(batch, 0x13b) != Relative(indexed, 0x43)) {
+            error = "indexed stockpile situation cross-check failed";
+            return false;
+        }
+        loc.indexedSituation = reinterpret_cast<IndexedSituationFn>(indexed);
+        loc.registryData = indexed[0x32];
+        loc.unavailableFlag = indexed[0x3c];
+        loc.availableSlot = indexed[0x4f] / 8;
+        loc.nullResource = reinterpret_cast<uint8_t**>(Relative(indexed, 0x43));
+    } else {
+        loc.nullResource = reinterpret_cast<uint8_t**>(Relative(batch, 0x143));
+    }
     return true;
 }
 
@@ -118,7 +149,7 @@ inline int Count(void* table) {
     return (*reinterpret_cast<Array**>(table))->count;
 }
 inline int StockpileCount(const Locations& loc) {
-    return *reinterpret_cast<const int*>(*loc.resources + 0x14);
+    return *reinterpret_cast<const int*>(*loc.resources + loc.registryCount);
 }
 // The native code guards its reads of a resource's slot but not its writes: the converter's
 // negative-amount path, AddResource and the batches write straight through an out-of-range slot.
@@ -232,7 +263,7 @@ inline void Change(const Locations& loc, uint8_t* economy, uint8_t* resource, in
     auto vtable = *reinterpret_cast<uint8_t***>(economy);
     using TableFn = void(__fastcall*)(uint8_t*, void*, bool);
     progress.stage = "read stockpile";
-    reinterpret_cast<TableFn>(vtable[0x90 / 8])(economy, &table, false);
+    reinterpret_cast<TableFn>(vtable[loc.readSlot])(economy, &table, false);
     progress.stage = "check converter";
     uint8_t* converter = *reinterpret_cast<uint8_t**>(economy + loc.converter);
     using ValidFn = bool(__fastcall*)(uint8_t*);
@@ -259,13 +290,15 @@ inline void Change(const Locations& loc, uint8_t* economy, uint8_t* resource, in
     progress.effectsStarted = true;
     loc.clamp(economy, &table);
     progress.stage = "write stockpile";
-    reinterpret_cast<TableFn>(vtable[0x98 / 8])(economy, &table, false);
+    reinterpret_cast<TableFn>(vtable[loc.writeSlot])(economy, &table, false);
 }
 inline uint8_t* Resource(const Locations& loc, int index) {
-    auto resources = *loc.resources;
-    return index >= 0 && index < *reinterpret_cast<int*>(resources + 0x14)
-               ? (*reinterpret_cast<uint8_t***>(resources + 8))[index]
-               : *loc.nullResource;
+    if (index >= 0 && index < StockpileCount(loc)) {
+        auto resource = (*reinterpret_cast<uint8_t***>(*loc.resources + loc.registryData))[index];
+        if (!loc.unavailableFlag || !resource[loc.unavailableFlag])
+            return resource;
+    }
+    return *loc.nullResource;
 }
 // An input entry without a slot in the stockpile table (past the input's end, or a resource whose
 // slot is out of range) is skipped and counted, with its situation update; the rest go through.
@@ -276,7 +309,7 @@ inline void Batch(const Locations& loc, uint8_t* economy, void* input, bool remo
     Table table(values.data(), count, loc.allocatorVtable);
     using TableFn = void(__fastcall*)(uint8_t*, void*, int);
     auto vt = *reinterpret_cast<void***>(economy);
-    reinterpret_cast<TableFn>(vt[0x90 / 8])(economy, &table, 0);
+    reinterpret_cast<TableFn>(vt[loc.readSlot])(economy, &table, 0);
     auto converter = *reinterpret_cast<uint8_t**>(economy + loc.converter);
     using Predicate = bool(__fastcall*)(uint8_t*);
     bool valid = reinterpret_cast<Predicate>((*reinterpret_cast<void***>(converter))[1])(converter);
@@ -296,7 +329,7 @@ inline void Batch(const Locations& loc, uint8_t* economy, void* input, bool remo
                 skipped.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            auto available = reinterpret_cast<Predicate>((*reinterpret_cast<void***>(resource))[7]);
+            auto available = reinterpret_cast<Predicate>((*reinterpret_cast<void***>(resource))[loc.availableSlot]);
             if (available(resource)) {
                 bool subtract = remove ? amount >= 0 : amount < 0;
                 if (subtract)
@@ -311,18 +344,25 @@ inline void Batch(const Locations& loc, uint8_t* economy, void* input, bool remo
                     values[Index(loc, resource)] = sum.Clamp();
                 }
             }
-            // Retain the native second predicate evaluation before situation handling.
-            resource = Resource(loc, i);
-            available = reinterpret_cast<Predicate>((*reinterpret_cast<void***>(resource))[7]);
-            if (available(resource)) {
+            auto country = *reinterpret_cast<uint8_t**>(economy + loc.country);
+            int64_t effectAmount = remove ? numeric::Negate(amount) : amount;
+            void* updates = remove ? nullptr : situationUpdates;
+            if (loc.indexedSituation) {
                 effects = true;
-                loc.situation(converter, *reinterpret_cast<uint8_t**>(economy + loc.country), resource,
-                              remove ? numeric::Negate(amount) : amount, remove ? nullptr : situationUpdates);
+                loc.indexedSituation(converter, country, i, effectAmount, updates);
+            } else {
+                // Retain the native second predicate evaluation before situation handling.
+                resource = Resource(loc, i);
+                available = reinterpret_cast<Predicate>((*reinterpret_cast<void***>(resource))[loc.availableSlot]);
+                if (available(resource)) {
+                    effects = true;
+                    loc.situation(converter, country, resource, effectAmount, updates);
+                }
             }
         }
     effects = true;
     loc.clamp(economy, &table);
-    reinterpret_cast<TableFn>(vt[0x98 / 8])(economy, &table, remove ? 0 : writeFlag);
+    reinterpret_cast<TableFn>(vt[loc.writeSlot])(economy, &table, remove ? 0 : writeFlag);
 }
 // How many entries of a batch the game's own code would take outside the stockpile table, counted
 // as Batch skips them: with the converter valid it writes through each input entry's resource

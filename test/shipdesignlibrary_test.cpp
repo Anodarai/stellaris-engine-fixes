@@ -128,15 +128,41 @@ int main() {
     page = BuildPage(many, "missing", 7, false, 10, 38);
     Check(page.page == 2 && page.rows.size() == 5 && page.selected == "Design 00", "clamped page, default selection");
     Check(BuildPage(Library{}, "", 0, true, 10, 38).pageLabel == "No designs saved", "empty page");
+    Check(PlainText("SMALL_ARCHAEO_LASER: RMissing required Technologies: society|1 Ancient Collapser!") ==
+              "SMALL_ARCHAEO_LASER: Missing required Technologies: Ancient Collapser",
+          "plain log text");
     Check(Ellipsize("abcdefgh", 6) == "abc..." && Ellipsize("\xC5\x81\xC5\x81\xC5\x81", 5).size() <= 5, "ellipsize");
 
-    // Layout: rows between the pager and Delete/Close, everything below the toggle.
-    const auto g = MakeGeometry(445, 0, 642);
+    // Layout: by default the panel sits right of the window, the toggle in the stats box's empty foot.
+    const auto window = WindowRect(1272, 642);
+    const auto g = MakeGeometry(DefaultToggle(window), DefaultPanel(window));
     Check(g.rows >= 4 && g.rows <= kMaxRows, "row count");
-    const auto status = Layout(kStatus, g);
-    Check(status.y + status.h <= 642 - 8, "fits the vanilla designer");
-    Check(Layout(kRow0, g).y > Layout(kPrev, g).y && Layout(kDelete, g).y > Layout(kRow0 + g.rows - 1, g).y, "order");
-    Check(MakeGeometry(445, 0, 100000).rows == MakeGeometry(445, 0, 642).rows, "odd heights fall back");
+    Check(g.panel.x >= window.w, "the panel covers nothing");
+    Check(g.toggle.x >= 1018 && g.toggle.x + g.toggle.w <= 1261 && g.toggle.y >= 480 &&
+              g.toggle.y + g.toggle.h <= 585,
+          "the toggle sits in the stats box's empty foot");
+    for (int shown : {0, 2, g.rows}) {
+        const auto back = Backdrop(g, shown);
+        const auto status = Layout(kStatus, g, shown);
+        Check(status.y + status.h + kPad <= back.y + back.h && back.y + back.h <= g.panel.y + g.panel.h,
+              "the backdrop holds the status line");
+        Check(Layout(kDelete, g, shown).y > Layout(kPrev, g, shown).y, "delete below the pager");
+        if (shown)
+            Check(Layout(kDelete, g, shown).y > Layout(kRow0 + shown - 1, g, shown).y &&
+                      Layout(kRow0, g, shown).y > Layout(kPrev, g, shown).y,
+                  "rows between pager and delete");
+    }
+    Check(Backdrop(g, 2).h < Backdrop(g, g.rows).h && Backdrop(g, 99).h == Backdrop(g, g.rows).h, "fits the rows");
+    Check(Layout(kSave, g, 0).x >= g.panel.x && Layout(kLoad, g, 0).x + Layout(kLoad, g, 0).w <= g.panel.x + g.panel.w,
+          "inside the panel");
+    Check(Layout(kToggle, g, 0).x == g.toggle.x && Layout(kToggle, g, 0).y == g.toggle.y, "toggle where asked");
+    Check(WindowRect(100000, 5).w == 1272 && WindowRect(100000, 5).h == 642, "odd sizes fall back");
+    const auto tiny = MakeGeometry(g.toggle, {0, 0, 50, 50});
+    Check(tiny.rows == 4 && tiny.panel.w == kMinPanelWidth && Backdrop(tiny, 4).h <= tiny.panel.h,
+          "a tiny panel grows to the minimum");
+    Check(Plausible(g.panel, window, 1, 1) && !Plausible({0, 0, 0, 24}, window, 1, 1) &&
+              !Plausible({90000, 0, 300, 600}, window, 1, 1),
+          "plausible placements");
     std::puts("ship design library tests passed");
     return 0;
 }

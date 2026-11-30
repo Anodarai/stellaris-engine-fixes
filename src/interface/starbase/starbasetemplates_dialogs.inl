@@ -239,11 +239,8 @@ void OpenStarbaseName(const starbasetemplates::State& state, bool global, bool d
                       const std::string& suggested = {}) {
     if (g_starbaseDialog || g_designDialog)
         return;
-    static const struct {
-        uintptr_t manager;
-        void (*invoke)(void*, const game::String*);
-    } callbackVtable{0, AcceptStarbaseName};
-    TradeTextCallback callback{reinterpret_cast<uintptr_t>(&callbackVtable) | 1};
+    static const TextDialogTarget target{AcceptStarbaseName};
+    TextDialogScratch callback;
     auto title = uinavigation::Text(global ? "Save GLOBAL template (same name replaces)"
                                            : "Save template with this game (save game to keep)");
     g_starbaseDialogGlobal = global;
@@ -262,8 +259,9 @@ void OpenStarbaseName(const starbasetemplates::State& state, bool global, bool d
     g_starbaseDialogView = g_starbaseView;
     g_starbaseDialogError.clear();
     g_starbaseDialog =
-        reinterpret_cast<uint8_t* (*)(void*, const game::String*, const game::String*, const TradeTextCallback*)>(
-            g_starbaseDialogUi.dialogConstructor)(memory, &title, &initialText, &callback);
+        reinterpret_cast<uint8_t* (*)(void*, const game::String*, const game::String*, const void*)>(
+            g_starbaseDialogUi.dialogConstructor)(memory, &title, &initialText,
+                                                  TextDialogArg(target, g_starbaseDialogUi.stdFunction, callback));
     reinterpret_cast<int (*)(void*, void*)>(g_starbaseDialogUi.addUpdateable)(*g_starbaseDialogUi.idler,
                                                                               g_starbaseDialog);
 }
@@ -272,11 +270,8 @@ void OpenStarbaseName(const starbasetemplates::State& state, bool global, bool d
 void OpenStarbaseCode(const std::string& initial) {
     if (g_starbaseDialog || g_designDialog)
         return;
-    static const struct {
-        uintptr_t manager;
-        void (*invoke)(void*, const game::String*);
-    } callbackVtable{0, AcceptStarbaseName};
-    TradeTextCallback callback{reinterpret_cast<uintptr_t>(&callbackVtable) | 1};
+    static const TextDialogTarget target{AcceptStarbaseName};
+    TextDialogScratch callback;
     auto title = uinavigation::Text("Paste a template code (Ctrl+V), then OK");
     auto initialText = uinavigation::Text(initial);
     auto* memory = reinterpret_cast<void* (*)(size_t)>(g_starbaseDialogUi.allocate)(g_starbaseDialogUi.dialogSize);
@@ -290,8 +285,9 @@ void OpenStarbaseCode(const std::string& initial) {
     g_starbaseDialogView = g_starbaseView;
     g_starbaseDialogError.clear();
     g_starbaseDialog =
-        reinterpret_cast<uint8_t* (*)(void*, const game::String*, const game::String*, const TradeTextCallback*)>(
-            g_starbaseDialogUi.dialogConstructor)(memory, &title, &initialText, &callback);
+        reinterpret_cast<uint8_t* (*)(void*, const game::String*, const game::String*, const void*)>(
+            g_starbaseDialogUi.dialogConstructor)(memory, &title, &initialText,
+                                                  TextDialogArg(target, g_starbaseDialogUi.stdFunction, callback));
     reinterpret_cast<int (*)(void*, void*)>(g_starbaseDialogUi.addUpdateable)(*g_starbaseDialogUi.idler,
                                                                               g_starbaseDialog);
 }

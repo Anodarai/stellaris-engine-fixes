@@ -69,25 +69,25 @@ int main(int argc, char** argv) {
     cell(l.favorFactor, 10000);
     cell(l.missingResource, 0);
     std::array<uint8_t, 0x4000> country{}, owner{}, moduleObject{}, nullModuleObject{}, lender{}, pop{}, job{};
-    std::array<uint8_t, 64> manager{}, table{};
+    std::array<uint8_t, 128> manager{}, table{};
     std::array<int64_t, 16> income{};
     std::array<std::array<uint8_t, 0x600>, 16> tech{};
     std::array<uint8_t, 640> techEntries{};
-    std::array<std::array<uint8_t, 0x180>, 16> resources{};
+    std::array<std::array<uint8_t, 0x200>, 16> resources{};
     std::array<uint8_t*, 16> resourcePointers{};
     std::array<int32_t, 8> pairs{};
-    void* virtualTable[17]{};
+    void* virtualTable[18]{};
     virtualTable[1] = reinterpret_cast<void*>(&Valid);
-    virtualTable[16] = reinterpret_cast<void*>(&Valid);
+    virtualTable[l.moduleValid / 8] = reinterpret_cast<void*>(&Valid);
     for (auto p : {owner.data(), moduleObject.data(), nullModuleObject.data(), pop.data() + 8})
         Set(p, 0, virtualTable);
-    Set(owner.data(), 0xaa8, moduleObject.data());
+    Set(owner.data(), l.jobOwnerModule, moduleObject.data());
     Set(job.data(), 0x18, owner.data());
     Set(job.data(), l.jobPops, pairs.data());
     Set(job.data(), l.jobPopCount, 4);
     Set(pop.data(), 0x10, int32_t(42));
     pairs = {11, 3, 42, 5, 17, 7, 19, 9};
-    Set(country.data(), 0x2a90, moduleObject.data());
+    Set(country.data(), l.module, moduleObject.data());
     Set(moduleObject.data(), 0x10, owner.data());
     Set(nullModuleObject.data(), 0x10, owner.data());
     auto pointerCell = [&](uint8_t**& p, uint8_t* value) {
@@ -112,14 +112,17 @@ int main(int argc, char** argv) {
     Set(country.data(), l.income, table.data());
     Set(table.data(), 0, income.data());
     Set(table.data(), 12, 16);
-    Set(manager.data(), 8, resourcePointers.data());
-    Set(manager.data(), 0x14, 16);
+    Set(manager.data(), l.resourceList, resourcePointers.data());
+    Set(manager.data(), l.resourceCount, 16);
     for (size_t i = 0; i < 16; ++i) {
         Set(techEntries.data(), i * 40 + 16, tech[i].data());
         resourcePointers[i] = resources[i].data();
     }
-    const size_t sizes[] = {numericpatterns::kTechScoreSize, numericpatterns::kEconomicScoreSize,
-                            numericpatterns::kJobWeightSize, numericpatterns::kLoanWeightSize};
+    using namespace numericpatterns;
+    const size_t sizes[] = {l.borealis ? kTechScore460Size : kTechScoreSize,
+                            l.borealis ? kEconomicScore460Size : kEconomicScoreSize,
+                            l.borealis ? kJobWeight460Size : kJobWeightSize,
+                            l.borealis ? kLoanWeight460Size : kLoanWeightSize};
     for (int fn = 0; fn < 4; ++fn) {
         auto original = l.blocks[fn].at;
         auto target = code + fn * 4096;
@@ -149,12 +152,12 @@ int main(int argc, char** argv) {
     for (int n = 0; n < 12000; ++n) {
         for (size_t i = 0; i < 16; ++i) {
             Set(techEntries.data(), i * 40 + 8, int32_t(rng() % 80) - 20);
-            Set(tech[i].data(), 0x68, int64_t(rng() % 100000000));
-            Set(tech[i].data(), 0x588, int32_t(rng() % 2) - 1);
+            Set(tech[i].data(), l.techValue, int64_t(rng() % 100000000));
+            Set(tech[i].data(), l.techRepeat, int32_t(rng() % 2) - 1);
             resources[i][0x10] = rng() % 2;
-            Set(resources[i].data(), 0x18, int32_t(rng() % 20) - 2);
-            Set(resources[i].data(), 0x158, int64_t(rng() % 10000000) - 100);
-            Set(resources[i].data(), 0x160, int64_t(rng() % 10000000) - 100);
+            Set(resources[i].data(), l.resourceIndex, int32_t(rng() % 20) - 2);
+            Set(resources[i].data(), l.ratioDenominator, int64_t(rng() % 10000000) - 100);
+            Set(resources[i].data(), l.ratioNumerator, int64_t(rng() % 10000000) - 100);
             income[i] = int64_t(rng() % 100000000) - 10000000;
         }
         *const_cast<int64_t*>(l.repeatWeight) = int64_t(rng() % 200000) - 20000;
@@ -162,11 +165,11 @@ int main(int argc, char** argv) {
         moduleObject[0x40] = rng() % 2;
         pop[0x48] = rng() % 2;
         pop[0x50] = rng() % 2;
-        Set(owner.data(), 0x928, uint32_t(rng() % 16));
+        Set(owner.data(), l.jobOwnerFlags, uint32_t(rng() % 16));
         pairs[3] = int32_t(rng() % 10000) - 100;
         Set(pop.data(), l.happiness, int64_t(rng() % 300000) - 100000);
         Set(relation.data(), 0x108, int32_t(rng() % 20));
-        Set(lender.data(), 0x2f70, int64_t(rng() % 1000000000) - 100000000);
+        Set(lender.data(), l.finalWeight, int64_t(rng() % 1000000000) - 100000000);
         int32_t favors = int32_t(rng() % 25) - 3;
         for (int fn = 0; fn < 4; ++fn) {
             int64_t native = 0, patched = 0;
@@ -191,8 +194,8 @@ int main(int argc, char** argv) {
     l.blocks[0].failed = false;
     Set(country.data(), l.technologyCount, 1);
     Set(techEntries.data(), 8, INT32_MAX);
-    Set(tech[0].data(), 0x68, INT64_MAX);
-    Set(tech[0].data(), 0x588, 0);
+    Set(tech[0].data(), l.techValue, INT64_MAX);
+    Set(tech[0].data(), l.techRepeat, 0);
     Check(diploscores::Technology(l, country.data()).Clamp() == INT64_MAX, "wide cost times technology level");
     owner[0x40] = 0;
     pop[0x48] = 1;
@@ -204,10 +207,10 @@ int main(int argc, char** argv) {
     Check(diploscores::Job(l, job.data(), pop.data()).Zero(), "job overflow cancels with happiness before narrowing");
     Set(relation.data(), 0x108, INT32_MAX);
     *const_cast<int64_t*>(l.favorFactor) = INT64_MAX;
-    Set(lender.data(), 0x2f70, int64_t(0));
+    Set(lender.data(), l.finalWeight, int64_t(0));
     Check(diploscores::Loan(l, country.data(), lender.data(), INT32_MAX).Zero(),
           "zero weight cancels oversized loan factor");
-    Set(lender.data(), 0x2f70, INT64_MIN);
+    Set(lender.data(), l.finalWeight, INT64_MIN);
     Check(diploscores::Loan(l, country.data(), lender.data(), INT32_MAX).Clamp() == INT64_MIN,
           "negative loan endpoint");
     printf("diplomatic producers: 48000 full native comparisons, emitted stubs, predicates and extremes; %d failures\n",

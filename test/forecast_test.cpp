@@ -79,11 +79,14 @@ void Test(const numericpatch::Block& live, int index) {
         fixed(&c);
         Check(expected == values, "native forecast arithmetic parity");
     }
-    values.fill(INT64_MAX);
     produce.fill(INT64_MAX);
     upkeep.fill(0);
     c.rax = 1;
     if (index == 0) {
+        values.fill(INT64_MAX);
+        native(&c);
+        Check(values[0] == -2, "native forecast addition still wraps");
+        values.fill(INT64_MAX);
         fixed(&c);
         Check(values[0] == INT64_MAX, "combined positive overflow");
         values.fill(INT64_MAX);
@@ -91,6 +94,9 @@ void Test(const numericpatch::Block& live, int index) {
         fixed(&c);
         Check(values[0] == INT64_MAX, "combined cancellation before narrowing");
     } else {
+        values.fill(INT64_MIN);
+        native(&c);
+        Check(values[0] == INT64_MAX, "native forecast subtraction still wraps");
         values.fill(INT64_MIN);
         fixed(&c);
         Check(values[0] == INT64_MIN, "signed forecast difference saturates");

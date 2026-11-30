@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/locate.h"
+#include "guislots.h"
 
 namespace uinavigation {
 
@@ -14,7 +15,7 @@ inline uint8_t* LocateContactsScrollReset(const locate::Image& image, std::strin
 
 inline uint8_t* LocateDiplomacyContactsBranch(const locate::Image& image, std::string& error) {
     return locate::FindOne(image, "Diplomacy close path from Contacts",
-                           "38 9F A9 1D 00 00 74 ?? 48 8B 1D ?? ?? ?? ?? 48 8B 8B 80 0D 00 00", error);
+                           "38 9F ?? ?? 00 00 74 ?? 48 8B 1D ?? ?? ?? ?? 48 8B 8B ?? ?? 00 00", error);
 }
 
 struct ContactsReturn {
@@ -30,8 +31,8 @@ inline bool LocateContactsReturn(const locate::Image& image, ContactsReturn& out
         return false;
     // CDiplomacyView's constructor binds the close button (including Escape) to the virtual Hide.
     auto* load = locate::FindOne(image, "Diplomacy close button binding",
-                                 "48 8D 05 ?? ?? ?? ?? 48 89 45 E0 44 89 7D E8 48 89 8F 68 01 00 00 "
-                                 "48 89 BF 70 01 00 00 0F 10 45 E0 0F 11 87 78 01 00 00",
+                                 "48 8D 05 ?? ?? ?? ?? 48 89 45 ?? 44 89 7D ?? 48 89 8F 68 01 00 00 "
+                                 "48 89 BF 70 01 00 00 0F 10 45 ?? 0F 11 87 78 01 00 00",
                                  error);
     if (!load)
         return false;
@@ -66,6 +67,11 @@ struct Locations {
     size_t fleetCount = 0;
     size_t fleetClass = 0;
     size_t selectionCount = 0;
+    // CInGameIdler::_pActiveFleetOrderButton and _pActiveMegastructureAction (GOG 4.5.2 PDB):
+    // set while a fleet order or a megastructure action waits for a target. 4.5.x +0xdd0/+0xdd8,
+    // 4.6.0 +0xe88/+0xe90.
+    size_t activeFleetOrder = 0;
+    size_t activeMegaAction = 0;
 
     uint8_t* showMega = nullptr;
     uint8_t* constructScope = nullptr;
@@ -98,7 +104,22 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
         return locate::FindOne(image, name, pattern, error);
     };
     const auto call = [](uint8_t* instruction) { return locate::RelTarget(instruction + 1, instruction + 5); };
+    // One of two exact patterns (the 4.5.x and the 4.6.0 layout); exactly one may match.
+    const auto findEither = [&](const char* name, const char* first, const char* second) -> uint8_t* {
+        std::string ignored;
+        uint8_t* a = locate::FindOne(image, name, first, ignored);
+        uint8_t* b = locate::FindOne(image, name, second, ignored);
+        if (a && b) {
+            error = std::string(name) + ": both layouts match";
+            return nullptr;
+        }
+        if (!a && !b)
+            error = std::string(name) + ": not found";
+        return a ? a : b;
+    };
 
+    if (!guislots::Locate(image, error))
+        return false;
     out.reload = find("CGuiView::Reload", "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B F9 48 8B 49 78");
     if (!out.reload)
         return false;
@@ -123,7 +144,7 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
     out.insertButton = call(insert + 12);
     out.insertButtonName = call(insert + 27);
 
-    auto* open = find("Contacts diplomacy opener", "E8 ?? ?? ?? ?? 4C 8B F0 48 8B 0D ?? ?? ?? ?? 48 8B B9 80 0B 00 00");
+    auto* open = find("Contacts diplomacy opener", "E8 ?? ?? ?? ?? 4C 8B F0 48 8B 0D ?? ?? ?? ?? 48 8B B9 ?? ?? 00 00");
     if (!open)
         return false;
     out.idler = reinterpret_cast<uint8_t**>(locate::RelTarget(open + 11, open + 15));
@@ -138,7 +159,7 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
     if (!out.select)
         return false;
     out.selectedFleet =
-        find("CInGameIdler::GetSelectedFleet", "48 83 EC 28 83 B9 8C 0A 00 00 00 7E ?? 48 8B 89 80 0A 00 00");
+        find("CInGameIdler::GetSelectedFleet", "48 83 EC 28 83 B9 ?? ?? 00 00 00 7E ?? 48 8B 89 ?? ?? 00 00 83 79 08 01");
     if (!out.selectedFleet)
         return false;
     out.selectionCount = locate::Disp32(out.selectedFleet + 6);
@@ -147,36 +168,57 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
     if (!out.fleetVisible)
         return false;
     out.fleetClass = locate::Disp32(out.fleetVisible + 18);
+    // CInGameIdler's input handling: no right-click action while either waits for a target.
+    auto* pending = find("idler pending target actions",
+                         "45 38 BE 84 04 00 00 0F 85 ?? ?? ?? ?? 44 38 BE DC 00 00 00 0F 85 ?? ?? ?? ?? "
+                         "4D 39 BE ?? ?? 00 00 0F 85 ?? ?? ?? ?? 4D 39 BE ?? ?? 00 00");
+    if (!pending)
+        return false;
+    out.activeFleetOrder = locate::Disp32(pending + 29);
+    out.activeMegaAction = locate::Disp32(pending + 42);
+    if (out.activeMegaAction != out.activeFleetOrder + 8 || out.activeFleetOrder < 0x400 ||
+        out.activeFleetOrder > 0x4000) {
+        error = "idler pending target actions: unexpected layout";
+        return false;
+    }
     out.isTransport = find("CFleet::IsTransportFleet", "40 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 84 C0 74 ?? 32 C0");
     if (!out.isTransport)
         return false;
-    auto* fleets = find("controlled fleet list", "49 8B BD 98 2C 00 00 49 63 85 A4 2C 00 00 4C 8D 34 87");
+    // The country's controlled fleets: 4.5.x +0x2c98, 4.6.0 +0x3120 (the masked form is not unique).
+    auto* fleets = findEither("controlled fleet list", "49 8B BD 98 2C 00 00 49 63 85 A4 2C 00 00 4C 8D 34 87",
+                              "49 8B BD 20 31 00 00 49 63 85 2C 31 00 00 4C 8D 34 87");
     if (!fleets)
         return false;
     out.fleetData = locate::Disp32(fleets + 3);
     out.fleetCount = locate::Disp32(fleets + 10);
 
     out.showMega = find("CMegaStructureView::Show",
-                        "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 8B 42 08 48 8B F9 89 81 B0 04 00 00");
+                        "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 8B 42 08 48 8B ?? 89 81 ?? ?? 00 00 48 8B ?? "
+                        "48 8B 49 78 48 8B 01 FF 50 40");
     if (!out.showMega)
         return false;
     out.megaTarget = locate::Disp32(out.showMega + 23);
-    auto* megas = find("owned megastructure list", "49 8B BE C8 2F 00 00 49 63 86 D4 2F 00 00 4C 8D 34 87");
+    // The country's megastructures: 4.5.x +0x2fc8, 4.6.0 +0x3458.
+    auto* megas = findEither("owned megastructure list", "49 8B BE C8 2F 00 00 49 63 86 D4 2F 00 00 4C 8D 34 87",
+                             "49 8B BE 58 34 00 00 49 63 86 64 34 00 00 4C 8D 34 87");
     if (!megas)
         return false;
     out.megaData = locate::Disp32(megas + 3);
     out.megaCount = locate::Disp32(megas + 10);
+    // +0 mov rcx,[rbx+type]  +7 mov eax,[rcx+flags]  +18 cmp [rcx+triggerCount],0 ...
+    // +37 add rcx,trigger; mov rax,[rcx]; lea rdx,[rsp+N]; call [rax+18h]
     auto* flags = find("megastructure outliner eligibility",
-                       "48 8B 8B 78 01 00 00 8B 81 48 24 00 00 C1 E8 05 24 01 83 B9 FC 23 00 00 00 75 ??");
-    if (!flags)
+                       "48 8B 8B ?? ?? 00 00 8B 81 ?? ?? 00 00 C1 E8 05 24 01 83 B9 ?? ?? 00 00 00 75 06 "
+                       "84 C0 74 ?? EB ?? 84 C0 74 ?? 48 81 C1 ?? ?? 00 00 48 8B 01 48 8D 54 24 ?? FF 50 18");
+    if (!flags || megas > flags || flags - megas > 0x200) {
+        if (flags)
+            error = "megastructure list and outliner eligibility are not in one function";
         return false;
+    }
     out.megaType = locate::Disp32(flags + 3);
     out.megaFlags = locate::Disp32(flags + 9);
     out.megaTriggerCount = locate::Disp32(flags + 20);
-    auto* trigger = find("megastructure outliner trigger", "48 81 C1 70 23 00 00 48 8B 01 48 8D 54 24 40 FF 50 18");
-    if (!trigger)
-        return false;
-    out.megaTrigger = locate::Disp32(trigger + 3);
+    out.megaTrigger = locate::Disp32(flags + 40);
     out.constructScope = find("CEventScope constructor", "40 53 48 83 EC 20 48 8B D9 48 8D 05 ?? ?? ?? ?? 33 C9 33 D2");
     if (!out.constructScope)
         return false;
@@ -218,7 +260,7 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
         return false;
     out.canOpenDiplomacy = call(available);
     out.hasCustomDiplomacy =
-        find("CCountry::HasCustomDiplomacyWith", "48 89 5C 24 08 48 89 74 24 10 57 48 81 EC 10 03 00 00 48 8B FA");
+        find("CCountry::HasCustomDiplomacyWith", "48 89 5C 24 08 48 89 74 24 10 57 48 81 EC 10 03 00 00 48 8B FA 48 8B D9 48 8B 81");
     if (!out.hasCustomDiplomacy)
         return false;
     auto* shroud = find("Contacts Shroud routing", "48 8B D0 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B CF");

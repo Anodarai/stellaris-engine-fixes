@@ -3,6 +3,8 @@
 #include <array>
 #include "diploscores.h"
 #include "../fleets/componentmath.h"
+#include "../fleets/shipstats_patterns.h"
+#include "../fixedpoint460_patterns.h"
 #include "diplovotes_patterns.h"
 #include "federationdecision_patterns.h"
 namespace diplovotes {
@@ -13,21 +15,27 @@ struct Locations {
     diploscores::Locations scores;
     numericpatch::Block blocks[7];
     uint8_t** modifierTypes = nullptr;
+    uint8_t* singleModifier = nullptr;
+    uint8_t* conversion = nullptr;
+    size_t resolutionModifier = 0x9d0, modifierId = 0x48, modifierList = 0x31b0;
+    size_t proposalType = 0x50;
+    int excludeProposerType = 0x40ed;
+    size_t decisionFrameShift = 0;
     diploscores::Eligible eligible = nullptr;
 };
 inline Integer Vote(const Locations& l, uint8_t* country, uint8_t* resolution) {
-    auto value = diploscores::DecimalToBinary(Integer(Read<int64_t>(country, 0x2f70))) +
+    auto value = diploscores::DecimalToBinary(Integer(Read<int64_t>(country, l.scores.finalWeight))) +
                  diploscores::DecimalToBinary(diploscores::TotalLoans(l.scores, country, resolution, false).total);
-    int id = Read<int>(Read<uint8_t*>(Read<uint8_t*>(resolution, 0x18), 0x9d0), 0x48);
+    int id = Read<int>(Read<uint8_t*>(Read<uint8_t*>(resolution, 0x18), l.resolutionModifier), l.modifierId);
     if (id < INT32_MAX) {
         if (id < 0)
             throw std::runtime_error("invalid vote modifier id");
         auto type = *l.modifierTypes + size_t(id) * 0xb0;
-        int count = Read<int>(country, 0x31bc);
+        int count = Read<int>(country, l.modifierList + 12);
         if (count < 0)
             throw std::runtime_error("invalid vote modifier count");
-        auto ids = Read<int*>(country, 0x31b0);
-        auto values = Read<uint8_t*>(country, 0x31d8);
+        auto ids = Read<int*>(country, l.modifierList);
+        auto values = Read<uint8_t*>(country, l.modifierList + 0x28);
         int64_t modifier = 0;
         for (int i = 0; i < count; ++i)
             if (ids[i] == id) {
@@ -44,7 +52,7 @@ inline Integer Vote(const Locations& l, uint8_t* country, uint8_t* resolution) {
     return value;
 }
 inline Integer Side(const Locations& l, uint8_t* resolution, bool against) {
-    size_t offset = against ? 0x50 : 0x38;
+    size_t offset = l.scores.voters + (against ? 0x18 : 0);
     int count = Read<int>(resolution, offset + 12);
     if (count < 0)
         throw std::runtime_error("invalid resolution voter count");
@@ -78,12 +86,12 @@ inline void PublishSplit(const std::array<Integer, 3>& values, int64_t* out) {
         out[i] = (values[i] * Integer(INT64_MAX) / largest).Clamp();
 }
 inline Integer Federation(const Locations& l, uint8_t* country, uint8_t* proposal, uint8_t* federation) {
-    if (Read<int>(Read<uint8_t*>(proposal, 0x40), 0x50) == 0x40ed &&
+    if (Read<int>(Read<uint8_t*>(proposal, 0x40), l.proposalType) == l.excludeProposerType &&
         diploscores::ResolveCountry(l.scores, Read<uint32_t>(proposal, 0x24)) == country)
         return Integer();
     if (Read<uint8_t>(Read<uint8_t*>(federation, 0x80), 0x2be))
         return Integer(100000);
-    auto binary = diploscores::DecimalToBinary(Integer(Read<int64_t>(country, 0x2f70)));
+    auto binary = diploscores::DecimalToBinary(Integer(Read<int64_t>(country, l.scores.finalWeight)));
     auto decimal = binary.Abs() * Integer(100000);
     auto result = (decimal + Integer(16384)) / Integer(32768);
     return binary.Negative() ? -result : result;
@@ -115,9 +123,9 @@ inline std::array<Integer, 4> FederationSplit(const Locations& l, uint8_t* conte
 inline bool Decision(numericpatch::Context& c, const void* data) {
     try {
         const auto& l = *static_cast<const Locations*>(data);
-        auto sums = FederationSplit(l, *reinterpret_cast<uint8_t**>(c.rbp + 0x14b8),
-                                    *reinterpret_cast<uint8_t**>(c.rbp + 0x14c8),
-                                    *reinterpret_cast<uint8_t*>(c.rbp + 0x14b0) != 0);
+        auto sums = FederationSplit(l, *reinterpret_cast<uint8_t**>(c.rbp + 0x14b8 + l.decisionFrameShift),
+                                    *reinterpret_cast<uint8_t**>(c.rbp + 0x14c8 + l.decisionFrameShift),
+                                    *reinterpret_cast<uint8_t*>(c.rbp + 0x14b0 + l.decisionFrameShift) != 0);
         bool wide = false;
         for (const auto& sum : sums)
             if (!(sum == Integer(sum.Clamp())))
@@ -191,9 +199,11 @@ template <int Kind> bool Hook(numericpatch::Context& c, const void* data) {
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
     if (!diploscores::Locate(image, l.scores, error))
         return false;
-    const char* patterns[] = {numericpatterns::kFederationVote, numericpatterns::kVotesNeeded,
-                              numericpatterns::kVoteSplit,      numericpatterns::kBorrowedVotes,
-                              numericpatterns::kVotesFor,       numericpatterns::kVotesAgainst};
+    using namespace numericpatterns;
+    const bool is460 = l.scores.borealis;
+    const char* patterns[] = {is460 ? kFederationVote460 : kFederationVote, kVotesNeeded,
+                              is460 ? kVoteSplit460 : kVoteSplit, kBorrowedVotes,
+                              is460 ? kVotesFor460 : kVotesFor, is460 ? kVotesAgainst460 : kVotesAgainst};
     numericpatch::Handler handlers[] = {Hook<0>, Hook<1>, Hook<2>, Hook<3>, Hook<4>, Hook<5>};
     size_t stolen[] = {7, 5, 5, 5, 6, 6};
     for (size_t i = 0; i < 6; ++i) {
@@ -207,19 +217,38 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
         b.returns = true;
     }
     auto split = l.blocks[2].at;
-    l.modifierTypes = reinterpret_cast<uint8_t**>(Relative(split, 0x199));
-    l.eligible = reinterpret_cast<diploscores::Eligible>(Relative(split, 0xbd));
-    if (Relative(split, 0x36) != l.blocks[4].at || Relative(split, 0x49) != l.blocks[5].at ||
+    l.modifierTypes = reinterpret_cast<uint8_t**>(Relative(split, is460 ? 0x194 : 0x199));
+    l.eligible = reinterpret_cast<diploscores::Eligible>(Relative(split, is460 ? 0xc4 : 0xbd));
+    if (Relative(split, is460 ? 0x2c : 0x36) != l.blocks[4].at ||
+        Relative(split, is460 ? 0x3f : 0x49) != l.blocks[5].at ||
         Relative(split, 0xfd) != l.scores.blocks[4].at ||
-        Relative(split, 0x83) != reinterpret_cast<uint8_t*>(l.scores.countryDb) ||
-        Relative(l.blocks[4].at, 0x157) != reinterpret_cast<uint8_t*>(l.modifierTypes)) {
+        Relative(split, is460 ? 0x74 : 0x83) != reinterpret_cast<uint8_t*>(l.scores.countryDb) ||
+        Relative(l.blocks[4].at, is460 ? 0x15a : 0x157) != reinterpret_cast<uint8_t*>(l.modifierTypes)) {
         error = "diplomatic vote caller cross-check failed";
         return false;
     }
-    auto decision = locate::FindOne(image, "federation vote decision", numericpatterns::kFederationDecision, error);
+    auto decision = locate::FindOne(image, "federation vote decision",
+                                     is460 ? kFederationDecision460 : kFederationDecision, error);
     if (!decision || Relative(decision, 0x214) != l.blocks[1].at) {
         error = "federation vote threshold call changed";
         return false;
+    }
+    if (is460) {
+        auto vote = l.blocks[0].at;
+        auto side = l.blocks[4].at;
+        l.singleModifier = locate::FindOne(image, "community vote modifier", kSingleShipModifier460, error);
+        l.conversion = locate::FindOne(image, "bounded vote conversion", kBoundedBinaryToDecimal460, error);
+        if (!l.singleModifier || !l.conversion || Relative(split, 0x1ad) != l.singleModifier ||
+            Relative(vote, 0xe9) != l.conversion) {
+            error = "vote modifier or conversion helper changed";
+            return false;
+        }
+        l.resolutionModifier = locate::Disp32(side + 0x13f);
+        l.modifierId = locate::Disp32(side + 0x146);
+        l.modifierList = locate::Disp32(side + 0x17f);
+        l.proposalType = locate::Disp32(vote + 0x10);
+        l.excludeProposerType = locate::Disp32(vote + 0x14);
+        l.decisionFrameShift = locate::Disp32(decision + 0x1f6 + 2) - 0x14b0;
     }
     auto& d = l.blocks[6];
     d.at = decision + 0x213;

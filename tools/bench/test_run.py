@@ -15,6 +15,37 @@ import run
 
 
 class BenchRunnerTests(unittest.TestCase):
+    def test_two_completions_and_later_failure_in_one_log_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / run.LOG
+            records = ["ready_tick_ms=15 save_date=2200.01.01 run=1", "complete=1 run=1",
+                       "reload_tick_ms=20 run=2", "ready_tick_ms=25 save_date=2200.01.01 run=2",
+                       "complete=1 run=2"]
+            log.write_text("".join(f"now STATS sef_auto_bench | {message}\n" for message in records)
+                           + "now ERROR sef_auto_bench | load failed\n", encoding="utf-8")
+            results = run.poll_results(Mock(), log, 1, 1, root / "CANCEL")
+            first, second = next(results), next(results)
+            self.assertIn("complete=1 run=1", first)
+            self.assertNotIn("run=2", first)
+            self.assertIn("reload_tick_ms=20 run=2", second)
+            self.assertNotIn("run=1", second)
+            with self.assertRaisesRegex(run.BenchError, "load failed"):
+                next(results)
+
+    def test_headless_log_check(self):
+        on = "now INFO  headless | on: RenderInternal +92EF50 skipped\n"
+        affinity = "now INFO  headless | process affinity 0xFF (8 logical processors)\n"
+        run.check_headless(on + affinity, {"enabled": "1", "affinity": "0-7", "device": ""})
+        with self.assertRaisesRegex(run.BenchError, "headless mode on"):
+            run.check_headless(affinity, {"enabled": "1", "affinity": "", "device": ""})
+        with self.assertRaisesRegex(run.BenchError, "affinity"):
+            run.check_headless(on, {"enabled": "1", "affinity": "0-7", "device": ""})
+        with self.assertRaisesRegex(run.BenchError, "WARP"):
+            run.check_headless(on, {"enabled": "1", "affinity": "", "device": "warp"})
+        with self.assertRaisesRegex(run.BenchError, "bad mask"):
+            run.check_headless("now ERROR headless | bad mask\n", {"enabled": "0"})
+
     def test_cases_cover_shipped_performance_settings(self):
         cfg = configparser.ConfigParser()
         cfg.read(run.PROJECT / run.INI, encoding="utf-8")
@@ -118,7 +149,7 @@ class BenchRunnerTests(unittest.TestCase):
             with (
                 patch.object(run, "HERE", root),
                 patch.object(run, "require_idle"),
-                patch.object(run, "request_close") as close,
+                patch.object(run, "game_windows") as close,
                 patch.object(run.ctypes, "WinDLL", create=True, return_value=SimpleNamespace(
                     GetTickCount64=Mock(return_value=1000))),
                 patch.object(run.subprocess, "Popen", side_effect=fake_launch),

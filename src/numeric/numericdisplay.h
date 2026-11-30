@@ -20,14 +20,22 @@ struct RoundSpec {
     const char* pattern;
     size_t begin, stolen, end, call;
     int input, flag;
+    const char* laterPattern = nullptr;
+    size_t laterCall = 0;
 };
+// 4.6.0 moved the two temporary CString operands while retaining the rounding code.
+constexpr char kFederationRound460[] =
+    "48 8B 10 48 85 D2 40 0F 9E C6 48 2B D6 48 81 C2 00 40 00 00 48 C1 FA 0F 48 8D 4C 24 40 E8 ?? ?? ?? ??";
+constexpr char kTransportRound460[] =
+    "48 8B 08 33 C0 48 85 C9 0F 9E C0 48 2B C8 48 8D 91 00 40 00 00 48 C1 FA 0F 49 8B BF 70 01 00 00 "
+    "48 8D 4D 88 E8 ?? ?? ?? ??";
 // Registers: input 0=RDX,1=RCX; flag 0=RSI,1=RAX,2=R14,3=RDI.
 inline constexpr RoundSpec kRounds[] = {
-    {"federation power", numericpatterns::kFederationRound, 3, 7, 24, 28, 0, 0},
+    {"federation power", numericpatterns::kFederationRound, 3, 7, 24, 28, 0, 0, kFederationRound460, 29},
     {"template power 1", numericpatterns::kTemplateRound1, 3, 6, 23, 27, 1, 1},
     {"template power 2", numericpatterns::kTemplateRound2, 0, 7, 21, 25, 1, 2},
     {"manager power", numericpatterns::kManagerRound, 3, 7, 24, 28, 0, 2},
-    {"transport power", numericpatterns::kTransportRound, 5, 6, 25, 37, 1, 1},
+    {"transport power", numericpatterns::kTransportRound, 5, 6, 25, 37, 1, 1, kTransportRound460, 36},
     {"outliner power", numericpatterns::kOutlinerRound, 3, 7, 24, 36, 1, 3},
 };
 inline bool Round(numericpatch::Context& c, const void* data) {
@@ -144,11 +152,16 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
     }
     for (size_t i = 0; i < 6; ++i) {
         const auto& s = kRounds[i];
-        auto p = locate::FindOne(image, s.name, s.pattern, error);
-        if (!p)
+        auto hits = locate::FindInCode(image, s.pattern, 2);
+        auto later = s.laterPattern ? locate::FindInCode(image, s.laterPattern, 2) : std::vector<uint8_t*>{};
+        if (hits.size() + later.size() != 1) {
+            error = std::string(s.name) + (hits.empty() && later.empty() ? ": not found" : ": more than one match");
             return false;
+        }
+        auto p = hits.empty() ? later.front() : hits.front();
+        size_t call = hits.empty() ? s.laterCall : s.call;
         auto expected = (i == 1 || i == 2) ? l.format : l.yellow;
-        if (p[s.call] != 0xe8 || Call(p + s.call) != expected) {
+        if (p[call] != 0xe8 || Call(p + call) != expected) {
             error = "rounding/formatter call disagreement";
             return false;
         }

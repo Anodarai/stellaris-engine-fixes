@@ -61,10 +61,10 @@ constexpr char kSearchCall[] =
     "E8 ?? ?? ?? ?? EB";
 
 // The search's prologue: its first 15 bytes (three `mov [rsp+N], reg`) are moved by the hook. Seven
-// template copies share it, hence the call site above.
+// template copies share it, hence the call site above. The body after the xmm6 spill differs in 4.6.0.
 constexpr char kSearchPrologue[] =
     "4C 89 4C 24 20 4C 89 44 24 18 48 89 4C 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 81 EC ?? ?? ?? ?? "
-    "48 8D 6C 24 ?? 0F 29 75 ?? 4C 8B E1 48 8B 05 ?? ?? ?? ?? 4C 63 80 ?? ?? ?? ?? 44 89 45 ?? 49 8B D8";
+    "48 8D 6C 24 ?? 0F 29 75 ??";
 
 constexpr size_t kSearchStolenBytes = 15;
 
@@ -127,7 +127,7 @@ struct CombatLocations {
 // MicroUpdate, first fleet loop: the end of the fleet id's FNV hash, then the insert of the fleet's
 // combat participants (+38 call), then the test of the result's "inserted" flag.
 constexpr char kCombatInsertCall[] =
-    "41 C1 E8 18 44 33 C0 45 69 C0 93 01 00 01 48 8D 44 24 ?? 48 89 44 24 20 4C 8D 8D ?? ?? ?? ?? "
+    "41 C1 E8 18 ?? 33 C0 ?? 69 C0 93 01 00 01 48 8D 44 24 ?? 48 89 44 24 20 4C 8D 8D ?? ?? ?? ?? "
     "48 8D 95 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 BD ?? ?? ?? ?? 00 75";
 
 // The insert's prologue: its first 15 bytes (three `mov [rsp+N], reg`) are moved by the hook.

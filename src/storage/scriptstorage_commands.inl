@@ -58,6 +58,19 @@ void FreeGameStringGuarded(game::String* s) {
 // The scope's variable, as check_variable reads it: 1 set, 0 unset, -1 on a fault.
 int ReadVariable(uint8_t* scope, const game::String* name, int64_t* value) {
     __try {
+        if (g_vars.interned) {
+            FlagView view{name->data(), static_cast<int32_t>(name->size), 0, {}};
+            uint16_t id = 0xFFFF;
+            reinterpret_cast<FindFlagFn>(g_vars.findFlag)(&id, &view);
+            if (id == 0xFFFF)
+                return 0;
+            uint8_t* variables = reinterpret_cast<VariablesByIdFn>(g_vars.get)(scope, id);
+            if (!variables || !reinterpret_cast<HasVariableFn>(g_vars.has)(variables, id))
+                return 0;
+            int64_t out = 0;
+            *value = *reinterpret_cast<VariableValueFn>(g_vars.value)(variables, &out, id);
+            return 1;
+        }
         uint8_t* variables = reinterpret_cast<AccessVariablesFn>(g_vars.get)(scope, name);
         if (!variables)
             return 0;
@@ -75,6 +88,17 @@ int ReadVariable(uint8_t* scope, const game::String* name, int64_t* value) {
 // Sets the scope's variable, as set_variable does: 1 done, 0 when the scope has no variables, -1 on a fault.
 int WriteVariable(uint8_t* scope, const game::String* name, int64_t value) {
     __try {
+        if (g_vars.interned) {
+            uint16_t id = 0xFFFF;
+            reinterpret_cast<CreateFlagFn>(g_vars.createFlag)(&id, name);
+            if (id == 0xFFFF) // an empty name, or the id space is full
+                return 0;
+            uint8_t* variables = reinterpret_cast<VariablesByIdFn>(g_vars.access)(scope, id);
+            if (!variables)
+                return 0;
+            reinterpret_cast<SetVariableByIdFn>(g_vars.set)(variables, id, value);
+            return 1;
+        }
         uint8_t* variables = reinterpret_cast<AccessVariablesFn>(g_vars.access)(scope, name);
         if (!variables)
             return 0;

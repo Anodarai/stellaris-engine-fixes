@@ -1,6 +1,8 @@
 @echo off
 rem Builds with MSVC x64:
 rem   build\winmm\winmm.dll      the mod; install this one, with stellaris-engine-fixes.ini
+rem   build\winmm\sef-updater.exe  optional update checker and INI merger
+rem   build\version\version.dll  the same code as a version.dll proxy; only the tests load it
 rem   the test programs          run them all with python tools\validate_builds.py
 rem Usage:
 rem   build.bat       release: no statistics are collected or logged (src\core\devstats.h)
@@ -18,7 +20,7 @@ if not defined VS_DIR (
 )
 call "%VS_DIR%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul || exit /b 1
 cd /d "%~dp0"
-for %%p in (winmm alloctest numeric-install-test mpstore-runtime-test starbase-install-test) do (
+for %%p in (winmm version alloctest numeric-install-test mpstore-runtime-test starbase-install-test) do (
   if not exist build\%%p mkdir build\%%p
 )
 set MIINC=/I third_party\mimalloc\include
@@ -26,8 +28,10 @@ rem mimalloc, as one unit (its own warning level; built as C++ as its MSVC build
 cl /nologo /std:c++17 /O2 /MT /TP /DNDEBUG %MIINC% /c third_party\mimalloc\src\static.c /Fobuild\mimalloc.obj || exit /b 1
 set CLFLAGS=/nologo /std:c++17 /O2 /MT /EHsc /W4 %STATS% %MIINC%
 set LINKFLAGS=/NOLOGO /DEBUG /INCREMENTAL:NO
-cl %CLFLAGS% /LD src\dllmain.cpp build\mimalloc.obj /Fobuild\winmm\ /Fdbuild\winmm\ /Fe:build\winmm\winmm.dll /link %LINKFLAGS% /PDB:build\winmm\winmm.pdb advapi32.lib || exit /b 1
+cl %CLFLAGS% /DSEF_PROXY_WINMM /LD src\dllmain.cpp build\mimalloc.obj /Fobuild\winmm\ /Fdbuild\winmm\ /Fe:build\winmm\winmm.dll /link %LINKFLAGS% /PDB:build\winmm\winmm.pdb advapi32.lib || exit /b 1
 copy /y stellaris-engine-fixes.ini build\winmm\stellaris-engine-fixes.ini >nul || exit /b 1
+"%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:build\winmm\sef-updater.exe /r:System.IO.Compression.dll /r:System.Net.Http.dll /r:System.Web.Extensions.dll updater\Updater.cs updater\IniMerge.cs || exit /b 1
+cl %CLFLAGS% /LD src\dllmain.cpp build\mimalloc.obj /Fobuild\version\ /Fdbuild\version\ /Fe:build\version\version.dll /link %LINKFLAGS% /PDB:build\version\version.pdb advapi32.lib || exit /b 1
 rem The standalone tests. static_import_test is a manual loader probe and is not built; the three
 rem tests that link mimalloc are built below.
 for %%t in (test\*_test.cpp) do (

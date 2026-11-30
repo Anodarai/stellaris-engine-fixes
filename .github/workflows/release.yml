@@ -15,21 +15,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build
-        shell: cmd
-        run: call build.bat
+      # Builds the release DLL and updater (build.bat release), runs the updater's self-test, checks
+      # that the tag matches SEF_RELEASE_VERSION and writes the zip and the supported game hashes.
+      - name: Build and package
+        shell: pwsh
+        run: ./package-release.ps1 -Tag "${{ github.ref_name }}"
 
       # Run tests that do not require a copy of stellaris.exe.
       - name: Run tests
         shell: pwsh
         run: |
           $tests = @(
+            "build/logging_test.exe"
+            "build/proxy_test.exe"
+            "build/versioncheck_test.exe"
+            "build/game_imports_test.exe"
             "build/natsort_test.exe"
+            "build/headless_test.exe"
+            "build/hyperlanechoice_test.exe"
+            "build/hyperlanedistances_test.exe"
             "build/pathcache_test.exe"
             "build/income_test.exe"
-            "build/proxy_test.exe"
-            "build/logging_test.exe"
-            "build/game_imports_test.exe"
             "build/incomeaccumulator_test.exe"
             "build/pdxstore_test.exe"
             "build/mpchecksum_test.exe"
@@ -54,24 +60,19 @@ jobs:
             }
           }
 
-      - name: Package release
-        shell: pwsh
-        run: |
-          $name = "stellaris-engine-fixes-${{ github.ref_name }}.zip"
-          Compress-Archive -Path `
-            "build/winmm/winmm.dll", `
-            "build/winmm/stellaris-engine-fixes.ini", `
-            "mods" `
-            -DestinationPath $name
-
+      # The updater looks for both assets by these names (updater/Updater.cs). The notes come from
+      # release-notes/<tag>.md when it exists.
       - name: Publish release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
+          $notes = "release-notes/$tag.md"
+          $noteArgs = if (Test-Path $notes) { @("--notes-file", $notes) } else { @("--generate-notes") }
           gh release create $tag `
-            "stellaris-engine-fixes-$tag.zip" `
+            "build/stellaris-engine-fixes-$tag.zip" `
+            "build/stellaris-engine-fixes-$tag-game-sha256.txt" `
             --verify-tag `
             --title $tag `
-            --generate-notes
+            @noteArgs

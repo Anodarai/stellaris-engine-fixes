@@ -2,7 +2,7 @@
 
 import argparse
 import configparser
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import csv
 import ctypes
 from ctypes import wintypes
@@ -61,6 +61,7 @@ class Case:
 CASES = (
     Case("speed", "in_tick_frame_ms", b=33),
     Case("speed", "batch_ticks"),
+    Case("speed", "batch_sidebar_layout", component="sidebar_layout", on_message="batched layout installed"),
     Case("speed", "fast_intel_lookup", component="fleet_intel", on_message="hooks installed"),
     Case("speed", "skip_empty_combat_entries", component="combat_map", on_message="hook installed"),
     Case("speed", "mega_afford_cache", component="mega_afford", on_message="hooks installed"),
@@ -136,17 +137,18 @@ def config_for(ini, case, value, hours, warmup, days, huge_pages_gib=1):
             cfg["speed"][key] = "0"
     # SEF script storage lives by the DLL, outside the game's redirected user directory.
     cfg["script_storage"]["enabled"] = "0"
+    cfg["updates"] = {"check_on_startup": "0"}
     if case == ALL:
         cfg["numeric_fixes"]["income_target_arithmetic"] = "0"
         for setting in CASES:
             enabled = huge_pages_gib if setting.key == "reserve_huge_os_pages" else setting.b
             cfg[setting.section][setting.key] = str(enabled if value else setting.a)
-    elif case.section == "mimalloc" and case.key != "enabled":
+    elif case and case.section == "mimalloc" and case.key != "enabled":
         cfg["mimalloc"]["enabled"] = "1"
         cfg["mimalloc"]["reserve_huge_os_pages"] = "0"
-    for section, key, common_value in case.common:
+    for section, key, common_value in case.common if case else ():
         cfg[section][key] = str(common_value)
-    if case != ALL:
+    if case and case != ALL:
         cfg[case.section][case.key] = str(value)
     cfg["benchmark"] = {"days": str(days), "warmup_days": str(warmup), "save_date_hours": str(hours)}
     return cfg
@@ -238,28 +240,45 @@ def stage_profile(profile, save, date, template):
     )
 
 
-def request_close(pid):
+def game_windows(pid, desktop=None, *, close=False, hidden=False):
+    """Counts (and with close=True, closes) the game's visible top-level windows. With hidden=True its
+    SDL windows count when hidden too, as with [headless] hide_window."""
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user32.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
     user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
     user32.IsWindowVisible.argtypes = (wintypes.HWND,)
     user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    count = 0
 
     @callback_type
     def visit(window, _):
+        nonlocal count
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
-        if owner.value == pid and user32.IsWindowVisible(window):
+        if owner.value != pid:
+            return True
+        if not user32.IsWindowVisible(window):
+            name = ctypes.create_unicode_buffer(64)
+            if not hidden or not user32.GetClassNameW(window, name, 64) or name.value != "SDL_app":
+                return True
+        count += 1
+        if close:
             user32.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE
         return True
 
-    user32.EnumWindows(visit, 0)
+    if desktop is None:
+        user32.EnumWindows(visit, 0)
+    else:
+        user32.EnumDesktopWindows.argtypes = (wintypes.HANDLE, callback_type, wintypes.LPARAM)
+        user32.EnumDesktopWindows(desktop, visit, 0)
+    return count
 
 
-def close_game(process, timeout):
+def close_game(process, timeout, desktop=None, hidden=False):
     if process.poll() is None:
-        request_close(process.pid)
+        game_windows(process.pid, desktop, close=True, hidden=hidden)
     try:
         return {"method": "exit", "exit_code": process.wait(timeout)}
     except subprocess.TimeoutExpired:
@@ -268,10 +287,33 @@ def close_game(process, timeout):
         return {"method": "terminate", "exit_code": process.wait(15)}
 
 
-def poll_result(process, path, load_timeout, run_timeout, cancel):
+_status_shown = 0  # width of the status line now on the terminal, 0 for none
+
+
+def show_status(message):
+    """Show a [headless] status line: in place on a terminal, else as its own line."""
+    global _status_shown
+    if sys.stdout.isatty():
+        text = message[:shutil.get_terminal_size().columns - 1]
+        print("\r" + text.ljust(_status_shown), end="", flush=True)
+        _status_shown = len(text)
+    else:
+        print("status: " + message, flush=True)
+
+
+def clear_status():
+    """Remove the status line from the terminal before other output."""
+    global _status_shown
+    if _status_shown:
+        print("\r" + " " * _status_shown + "\r", end="", flush=True)
+        _status_shown = 0
+
+
+def poll_results(process, path, load_timeout, run_timeout, cancel):
     deadline = time.monotonic() + load_timeout
     loaded = False
     offset = 0
+    lines = []
     while True:
         if cancel.exists():
             raise Cancelled("Benchmark cancelled")
@@ -284,14 +326,24 @@ def poll_result(process, path, load_timeout, run_timeout, cancel):
         complete_lines = chunk.rfind(b"\n") + 1
         offset += complete_lines
         tail = chunk[:complete_lines].decode("utf-8", errors="replace")
-        for level, component, message in RECORD.findall(tail):
+        for line in tail.splitlines(keepends=True):
+            lines.append(line)
+            record = RECORD.match(line)
+            if not record:
+                continue
+            level, component, message = record.groups()
+            if component == "status":
+                show_status(message.strip())
             if component == "sef_auto_bench" and level == "ERROR":
                 raise BenchError(message)
             if component == "sef_auto_bench" and message.startswith("ready_tick_ms=") and not loaded:
                 deadline = time.monotonic() + run_timeout
                 loaded = True
             if component == "sef_auto_bench" and message.startswith("complete=1"):
-                return path.read_text(encoding="utf-8", errors="replace")
+                yield "".join(lines)
+                lines.clear()
+                loaded = False
+                deadline = time.monotonic() + load_timeout
         if process.poll() is not None:
             raise BenchError(f"Game exited with code {process.returncode} before the benchmark finished")
         if time.monotonic() > deadline:
@@ -299,7 +351,7 @@ def poll_result(process, path, load_timeout, run_timeout, cancel):
         time.sleep(0.2)
 
 
-def extract_result(log, case, value, launch_tick, cfg, hours, warmup, days):
+def extract_result(log, case, value, launch_tick, cfg, hours, warmup, days, run_number=None):
     messages = {}
     for level, component, message in RECORD.findall(log):
         messages.setdefault(component, []).append((level, message))
@@ -316,6 +368,14 @@ def extract_result(log, case, value, launch_tick, cfg, hours, warmup, days):
     bench = fields("sef_bench", "wall_s=")
     ready = fields("sef_auto_bench", "ready_tick_ms=")
     memory = fields("sef_auto_bench", "complete=1")
+    if run_number is not None:
+        if int(ready.get("run", 0)) != run_number or int(memory.get("run", 0)) != run_number:
+            raise BenchError(f"Missing or out-of-order result for run {run_number}")
+        if run_number > 1:
+            reload = fields("sef_auto_bench", "reload_tick_ms=")
+            if int(reload["run"]) != run_number:
+                raise BenchError(f"Unexpected save reload for run {run_number}")
+            launch_tick = int(reload["reload_tick_ms"])
     if (ready["save_date"] != format_date(hours) or bench["first_date"] != format_date(hours + 24 * warmup)
             or bench["last_date"] != format_date(hours + 24 * (warmup + days)) or int(bench["days"]) != days
             or bench["speed"] != "5" or bench["speed_changed"] != "0" or bench["smoothing_changed"] != "0"
@@ -324,7 +384,7 @@ def extract_result(log, case, value, launch_tick, cfg, hours, warmup, days):
     if (int(bench["in_tick_frame_ms"]) != cfg.getint("speed", "in_tick_frame_ms")
             or int(bench["batch_ticks"]) != cfg.getint("speed", "batch_ticks")):
         raise BenchError("Game did not apply the requested pacing settings")
-    for setting in CASES if case == ALL else (case,):
+    for setting in CASES if case == ALL else ((case,) if case else ()):
         if setting.component:
             if any(level == "ERROR" for level, _ in messages.get(setting.component, [])):
                 raise BenchError(f"{setting.component} reported an error")
@@ -333,7 +393,7 @@ def extract_result(log, case, value, launch_tick, cfg, hours, warmup, days):
             if not has(setting.component, setting.on_message if enabled else off_message):
                 raise BenchError(f"Could not verify {setting.name}={enabled} in the game log")
     has_heap = has("allocator", "replaces the game's heap")
-    if has_heap != cfg.getboolean("mimalloc", "enabled"):
+    if (run_number in (None, 1)) and has_heap != cfg.getboolean("mimalloc", "enabled"):
         raise BenchError("Game did not apply the requested allocator")
 
     load_ms = int(ready["ready_tick_ms"]) - launch_tick
@@ -345,7 +405,7 @@ def extract_result(log, case, value, launch_tick, cfg, hours, warmup, days):
         result[key] = float(bench[key])
     for key in ("peak_working_set_bytes", "peak_commit_bytes"):
         result[key] = int(memory[key])
-    if (case == ALL or case.key == "reserve_huge_os_pages") and value:
+    if case and (case == ALL or case.key == "reserve_huge_os_pages") and value:
         requested = cfg.getint("mimalloc", "reserve_huge_os_pages")
         reservation = fields("allocator", "huge_pages_requested_gib=")
         got = int(reservation["huge_pages_reserved_gib"])
@@ -353,46 +413,105 @@ def extract_result(log, case, value, launch_tick, cfg, hours, warmup, days):
             raise Unavailable(f"Requested {requested} GiB of huge pages, reserved {got} GiB")
         result["huge_pages_requested_gib"] = requested
         result["huge_pages_reserved_gib"] = got
-    if (case == ALL or case.key == "allow_large_os_pages") and value and has("mimalloc", "cannot enable large OS page support"):
+    if case and (case == ALL or case.key == "allow_large_os_pages") and value and has("mimalloc", "cannot enable large OS page support"):
         if case != ALL:
             raise Unavailable("Windows could not enable large-page support")
         result["large_page_support_unavailable"] = True
     return result
 
 
-def run_trial(args, game, folder, save, date, hours, warmup, days, case, value):
+def check_headless(log, settings):
+    """Raises unless the game log shows the requested [headless] settings in effect."""
+    lines = [(level, message) for level, component, message in RECORD.findall(log) if component == "headless"]
+    if any(level == "ERROR" for level, _ in lines):
+        raise BenchError("headless: " + next(message for level, message in lines if level == "ERROR"))
+    if settings.get("enabled") == "1" and not any(message.startswith("on:") for _, message in lines):
+        raise BenchError("The game log does not show headless mode on")
+    if (settings.get("enabled") == "1" and settings.get("sound") == "0"
+            and not any(message.startswith("on:") and "sound off" in message for _, message in lines)):
+        raise BenchError("The game log does not show sound off")
+    if settings.get("device") == "warp" and not any("WARP: 0x00000000" in message for _, message in lines):
+        raise BenchError("The game log does not show a WARP device")
+    if settings.get("affinity") and not any(message.startswith("process affinity") for _, message in lines):
+        raise BenchError("The game log does not show the requested affinity")
+
+
+def run_trial(args, game, folder, save, date, hours, warmup, days, case, value, *, next_saves=(), on_result=None):
     folder.mkdir()
-    cfg = config_for(args.ini, case, value, hours, warmup, days, args.huge_pages_gib)
+    cfg = config_for(args.ini, case, value, hours, warmup, days, args.huge_pages_gib if case else 1)
+    headless = getattr(args, "headless", None)
+    if headless is not None:
+        cfg["headless"] = headless
+    if getattr(args, "dump_gamestate", False):
+        cfg["benchmark"]["dump_gamestate"] = "1"
+    hidden = bool(headless) and headless.get("enabled") == "1" and headless.get("hide_window") == "1"
+    if next_saves:
+        cfg["benchmark"]["runs"] = str(len(next_saves) + 1)
+        for number, (_, next_hours) in enumerate(next_saves, 2):
+            cfg["benchmark"][f"save_date_hours_{number}"] = str(next_hours)
     with (folder / INI).open("w", encoding="ascii") as stream:
         cfg.write(stream, space_around_delimiters=False)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("MIMALLOC_")}
     tick = ctypes.WinDLL("kernel32").GetTickCount64
     tick.restype = ctypes.c_uint64
     live_log = game / LOG
-    with tempfile.TemporaryDirectory(prefix="profile-", dir=folder) as directory:
+    with tempfile.TemporaryDirectory(prefix="profile-", dir=folder) as directory, ExitStack() as launch:
         profile = Path(directory)
         if len(str(profile / "logs" / "system.log")) >= 260 or len(profile.as_posix().encode("utf-8")) >= 512:
             raise BenchError("Benchmark profile path is too long for the game. Use a shorter --output path.")
         env["SEF_BENCH_USERDIR"] = str(profile)
         stage_profile(profile, save, date, args.profile_template)
+        for number, (source, _) in enumerate(next_saves, 2):
+            shutil.copyfile(source, profile / "save games" / "SEF Benchmark" / f"{number}.sav")
         redirect = folder / "userdir.txt"
         redirect.write_bytes(profile.as_posix().encode("utf-8"))
         atomic_copy(redirect, game / "userdir.txt")
         atomic_copy(folder / INI, game / INI)
         live_log.unlink(missing_ok=True)
         launch_tick = tick()
-        process = subprocess.Popen([str(game / "stellaris.exe"), "-dx11", "--continuelastsave", "-loadrandomseed"],
-                                   cwd=game, env=env)
+        command = [str(game / "stellaris.exe"), "-dx11", "--continuelastsave", "-loadrandomseed"]
+        if case is None:
+            from desktop import private_game
+            process, desktop = launch.enter_context(private_game(command, game, env))
+        else:
+            process, desktop = subprocess.Popen(command, cwd=game, env=env), None
         try:
-            log = poll_result(process, live_log, args.load_timeout, args.run_timeout, folder.parent / "CANCEL")
-            result = extract_result(log, case, value, launch_tick, cfg, hours, warmup, days)
+            logs = poll_results(process, live_log, args.load_timeout, args.run_timeout, folder.parent / "CANCEL")
+            for number, (_, save_hours) in enumerate([(save, hours), *next_saves], 1):
+                chunk = next(logs)
+                result = extract_result(chunk, case, value, launch_tick, cfg, save_hours, warmup, days,
+                                        number if case is None else None)
+                if number == 1 and headless is not None:
+                    check_headless(chunk, headless)
+                if desktop and not game_windows(process.pid, desktop, hidden=hidden):
+                    raise BenchError("The game has no window on the requested private desktop")
+                if cfg["benchmark"].get("dump_gamestate") == "1":
+                    dump = profile / "save games" / f"dump_sef_run{number}.sav.txt"
+                    # The save manager writes the dump in the background; wait until its size settles.
+                    deadline, size = time.monotonic() + 120, -1
+                    while time.monotonic() < deadline:
+                        current = dump.stat().st_size if dump.is_file() else -1
+                        if current > 0 and current == size:
+                            break
+                        size = current
+                        time.sleep(1)
+                    else:
+                        found = sorted(str(p.relative_to(profile)) for p in profile.rglob("*dump*"))
+                        raise BenchError(f"The game wrote no gamestate dump for run {number} (found: {found})")
+                    result["gamestate_dump"] = str(folder / dump.name)
+                    shutil.move(dump, folder / dump.name)
+                if on_result:
+                    on_result(number, process.pid, result)
         finally:
-            shutdown = close_game(process, args.quit_timeout)
+            shutdown = close_game(process, args.quit_timeout, desktop, hidden)
             (folder / "shutdown.json").write_text(json.dumps(shutdown), encoding="utf-8")
             if live_log.is_file():
                 shutil.copyfile(live_log, folder / LOG)
             if (profile / "logs" / "error.log").is_file():
                 shutil.copyfile(profile / "logs" / "error.log", folder / "game-errors.log")
+            for name in ("system.log", "game.log"):
+                if (profile / "logs" / name).is_file():
+                    shutil.copyfile(profile / "logs" / name, folder / f"game-{name}")
         if shutdown["method"] == "exit" and shutdown["exit_code"] != 0:
             raise BenchError(f"Game exited with code {shutdown['exit_code']}")
         return result
@@ -501,22 +620,26 @@ def run_suite(args, cases, fixtures):
     return int(any(t["status"] == "error" for t in trials))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_launch_arguments(parser):
     parser.add_argument("--game-dir", type=Path, help="folder with stellaris.exe, or STELLARIS_DIR")
     parser.add_argument("--dll", type=Path, default=BUILD / "winmm" / "winmm.dll")
     parser.add_argument("--ini", type=Path, default=PROJECT / INI, help="baseline SEF configuration")
     parser.add_argument("--profile-template", type=Path, help="copy settings and mod descriptors from this game profile")
     parser.add_argument("--output", type=Path, default=BUILD / "benchmarks")
+    parser.add_argument("--load-timeout", type=int, default=600)
+    parser.add_argument("--run-timeout", type=int, default=1800)
+    parser.add_argument("--quit-timeout", type=int, default=10)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_launch_arguments(parser)
     parser.add_argument("--case", action="append", choices=CASE_BY_NAME, help="select a comparison (repeatable)")
     parser.add_argument("--save", action="append", choices=FIXTURES, help="select a fixture (repeatable)")
     parser.add_argument("--pairs", type=int, default=2, help="A/B pairs per save and setting")
     parser.add_argument("--warmup-days", type=int, help="override the warm-up days for every fixture")
     parser.add_argument("--days", type=int, help="override the measured days for every fixture")
     parser.add_argument("--huge-pages-gib", type=int, default=1, help="reservation size in the huge page case")
-    parser.add_argument("--load-timeout", type=int, default=600)
-    parser.add_argument("--run-timeout", type=int, default=1800)
-    parser.add_argument("--quit-timeout", type=int, default=10)
     parser.add_argument("--plan", action="store_true", help="list cases and save availability without launching the game")
     args = parser.parse_args()
     if min(args.pairs, args.huge_pages_gib, args.load_timeout, args.run_timeout, args.quit_timeout) < 1:

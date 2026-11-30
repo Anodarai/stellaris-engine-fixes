@@ -10,6 +10,25 @@ fleetoverflow::Locations g_fleetPower;
 fleetoverflow::PowerFn g_originalFleetPower = nullptr;
 fleetoverflow::HealthFn g_originalHealthPower = nullptr;
 std::atomic<bool> g_fleetPowerFailed{false};
+bool g_fleetPowerIncomplete = false, g_fleetStatsIncomplete = false;
+
+// On Borealis, require the companion locators before writing any part of a fleet option.
+bool LocateFleetCompanions(const locate::Image& img, bool stats, std::string& error) {
+    shipdamage::Locations damage;
+    designcache::Locations design;
+    if (!shipdamage::Locate(img, damage, error) || !designcache::Locate(img, design, error))
+        return false;
+    if (stats)
+        return true; // ShipDamage already checks the ship stat and component producers.
+    shipformula::Locations formula;
+    countrytotals::Locations totals;
+    return shipformula::Locate(img, formula, error) && countrytotals::Locate(img, totals, error);
+}
+
+bool FleetCompanionsWanted(HMODULE self) {
+    return (NumericFix(self, "fleet_stat_arithmetic") && !g_fleetStatsIncomplete) ||
+           (NumericFix(self, "fleet_power_arithmetic") && !g_fleetPowerIncomplete);
+}
 
 int64_t* __fastcall FleetPowerHook(uint8_t* fleet, int64_t* out, int mode, bool cached) {
     if (!g_fleetPowerFailed.load(std::memory_order_relaxed)) {
@@ -50,6 +69,11 @@ void InstallFleetPowerArithmetic(HMODULE self, const locate::Image& img) {
     }
     std::string error;
     if (!fleetoverflow::Locate(img, g_fleetPower, error)) {
+        Log(LogLevel::Error, "fleet_power", "%s; off", error.c_str());
+        return;
+    }
+    if (g_fleetPower.boundedHealthConversion && !LocateFleetCompanions(img, false, error)) {
+        g_fleetPowerIncomplete = true;
         Log(LogLevel::Error, "fleet_power", "%s; off", error.c_str());
         return;
     }
@@ -146,6 +170,11 @@ void InstallFleetStats(HMODULE self, const locate::Image& img) {
         Log(LogLevel::Error, "fleet_stats", "%s; off", error.c_str());
         return;
     }
+    if (g_fleetStats.fleet.boundedHealthConversion && !LocateFleetCompanions(img, true, error)) {
+        g_fleetStatsIncomplete = true;
+        Log(LogLevel::Error, "fleet_stats", "%s; off", error.c_str());
+        return;
+    }
     void* const functions[] = {reinterpret_cast<void*>(&FleetHull), reinterpret_cast<void*>(&FleetMaxHull),
                                reinterpret_cast<void*>(&FleetArmor), reinterpret_cast<void*>(&FleetShield)};
     JumpHook hooks[4];
@@ -220,7 +249,7 @@ void __fastcall DesignAddModifiers(uint8_t* base, uint8_t* mods, uint32_t kind, 
 }
 
 void CalculateDesignStats(uint8_t* stats, uint8_t* record, bool& started) {
-    designcache::Pass pass(stats, record);
+    designcache::Pass pass(stats, record, g_designCache.sectionSpeed, g_designCache.componentPower);
     designcache::Scope scope(pass);
     started = true;
     reinterpret_cast<DesignCalcFn>(g_designCache.originals[0])(stats, record);
@@ -280,7 +309,8 @@ void __fastcall DesignAddValue(uint8_t* stat, int64_t* amount, uint32_t kind, vo
 void __fastcall DesignAddComponent(uint8_t* stats, uint8_t* component, int count) {
     // A single-use override replaces the first damage contribution with its exact
     // component result. Later flat-damage modifiers remain separate contributions.
-    designcache::Component value{(component[0x1e1] & 0xfd) == 0 ? stats + 0xc0 : nullptr, component};
+    designcache::Component value{(component[g_designCache.componentKind] & 0xfd) == 0 ? stats + 0xc0 : nullptr,
+                                 component};
     designcache::ComponentScope scope(value);
     reinterpret_cast<DesignComponentFn>(g_designCache.originals[2])(stats, component, count);
 }
@@ -352,8 +382,8 @@ void __fastcall DesignGroupedSources(uint8_t* stat, uint8_t* output) {
 }
 
 void InstallDesignCache(HMODULE self, const locate::Image& img) {
-    if (!NumericFix(self, "fleet_stat_arithmetic") && !NumericFix(self, "fleet_power_arithmetic")) {
-        Log(LogLevel::Info, "design_cache", "off (fleet_stat_arithmetic=0 and fleet_power_arithmetic=0)");
+    if (!FleetCompanionsWanted(self)) {
+        Log(LogLevel::Info, "design_cache", "off (no compatible fleet option enabled)");
         return;
     }
     std::string error;
@@ -473,8 +503,8 @@ int64_t* __fastcall ShipDamagePenalty(int64_t* o, uint8_t* s, int id) {
 }
 
 void InstallShipDamage(HMODULE self, const locate::Image& img) {
-    if (!NumericFix(self, "fleet_stat_arithmetic") && !NumericFix(self, "fleet_power_arithmetic")) {
-        Log(LogLevel::Info, "ship_damage", "off (fleet_stat_arithmetic=0 and fleet_power_arithmetic=0)");
+    if (!FleetCompanionsWanted(self)) {
+        Log(LogLevel::Info, "ship_damage", "off (no compatible fleet option enabled)");
         return;
     }
     std::string error;
@@ -486,7 +516,7 @@ void InstallShipDamage(HMODULE self, const locate::Image& img) {
                                reinterpret_cast<void*>(&ShipDamagePenalty)};
     JumpHook hooks[3];
     for (int i = 0; i < 3; ++i) {
-        hooks[i] = {g_shipDamage.functions[i], shipdamage::kStolen[i], functions[i]};
+        hooks[i] = {g_shipDamage.functions[i], g_shipDamage.stats.single ? 15 : shipdamage::kStolen[i], functions[i]};
     }
     if (!InstallJumpHooks(hooks, 3, g_shipDamage.originals)) {
         g_shipDamageFailed = true;
@@ -497,8 +527,8 @@ void InstallShipDamage(HMODULE self, const locate::Image& img) {
 }
 
 void InstallComponentDamage(HMODULE self, const locate::Image& img) {
-    if (!NumericFix(self, "fleet_stat_arithmetic") && !NumericFix(self, "fleet_power_arithmetic")) {
-        Log(LogLevel::Info, "component_damage", "off (fleet_stat_arithmetic=0 and fleet_power_arithmetic=0)");
+    if (!FleetCompanionsWanted(self)) {
+        Log(LogLevel::Info, "component_damage", "off (no compatible fleet option enabled)");
         return;
     }
     std::string error;
@@ -570,6 +600,10 @@ int64_t* __fastcall MaximumShipShield(int64_t* o, uint8_t* d, uint8_t* m, uint8_
 void InstallShipStats(HMODULE self, const locate::Image& img) {
     if (!NumericFix(self, "fleet_stat_arithmetic", "ship_stats"))
         return;
+    if (g_fleetStatsIncomplete) {
+        Log(LogLevel::Info, "ship_stats", "off (fleet stat compatibility check failed)");
+        return;
+    }
     std::string error;
     if (!shipstats::Locate(img, g_shipStats, error)) {
         Log(LogLevel::Error, "ship_stats", "%s; off", error.c_str());
@@ -578,7 +612,8 @@ void InstallShipStats(HMODULE self, const locate::Image& img) {
     const shipstats::MaximumFn functions[] = {MaximumShipHull, MaximumShipArmor, MaximumShipShield};
     JumpHook hooks[3];
     for (int i = 0; i < 3; ++i) {
-        hooks[i] = {g_shipStats.functions[i], shipstats::kStolen[i], reinterpret_cast<void*>(functions[i])};
+        size_t stolen = g_shipStats.single ? 15 : shipstats::kStolen[i];
+        hooks[i] = {g_shipStats.functions[i], stolen, reinterpret_cast<void*>(functions[i])};
     }
     uint8_t* originals[3]{};
     bool hooked = InstallJumpHooks(hooks, 3, originals);
@@ -598,6 +633,10 @@ void InstallShipStats(HMODULE self, const locate::Image& img) {
 void InstallShipFormula(HMODULE self, const locate::Image& img) {
     if (!NumericFix(self, "fleet_power_arithmetic", "ship_power"))
         return;
+    if (!g_originalHealthPower) {
+        Log(LogLevel::Error, "ship_power", "off: fleet-power arithmetic did not install");
+        return;
+    }
     std::string error;
     if (!shipformula::Locate(img, g_shipFormula, error)) {
         Log(LogLevel::Error, "ship_power", "%s; off", error.c_str());

@@ -37,7 +37,7 @@ inline bool Locate(const locate::Image& image, Locations& out) {
         return hits.size() == 1 ? hits[0] : nullptr;
     };
     const auto scan = unique("48 89 5C 24 20 44 88 44 24 18 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 40 "
-                             "48 8B FA 48 8B D9 48 8B 49 08 48 8B 01 FF 50 28 4C 8B F8");
+                             "48 8B FA 48 8B D9 48 8B 49 08 48 8B 01 FF 50 ?? 4C 8B F8");
     const auto collect = unique("48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 20 48 8B F2 48 8B E9 "
                                 "E8 ?? ?? ?? ?? 48 8B 98 ?? ?? ?? ?? 48 63 80 ?? ?? ?? ?? 48 8D 3C 83 48 3B DF");
     const auto wanted = unique("48 89 5C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 ?? 48 81 EC ?? ?? ?? ?? "
@@ -68,12 +68,18 @@ inline bool Locate(const locate::Image& image, Locations& out) {
     const auto countryCall =
         inside(wanted, 0x100, "48 89 1A 48 89 5A 08 E8 ?? ?? ?? ?? 4C 8B E0 49 BB 09 E1 D1 C6 11 6B F1 29");
     const auto strategyReader =
-        unique("48 8B 49 08 48 8B 01 FF 50 28 49 8B CF 48 8B D8 E8 ?? ?? ?? ?? 4C 8B 03 BA 0E 00 00 00 "
-               "48 8B CB 48 89 84 24 ?? ?? ?? ?? 41 FF 50 20 4C 8B E8 4C 63 70 14");
+        unique("48 8B 49 08 48 8B 01 FF 50 ?? 49 8B CF 48 8B D8 E8 ?? ?? ?? ?? 4C 8B 03 BA 0E 00 00 00 "
+               "48 8B CB 48 89 84 24 ?? ?? ?? ?? 41 FF 50 ?? 4C 8B E8 4C 63 70 14");
     const auto addCall = inside(assign, 0x37b,
                                 "4C 89 7C 24 20 44 8B 8C 24 ?? ?? ?? ?? 49 8B 94 24 ?? ?? ?? ?? 49 8B CD "
                                 "E8 ?? ?? ?? ?? 85 C0 74 ?? 83 F8 06");
     if (!fleetArray || !conflictCall || !countryCall || !strategyReader || !addCall)
+        return false;
+    // Borealis inserted one slot in each of the two vtables.
+    const auto moduleSlot = strategyReader[9];
+    const auto strategiesSlot = strategyReader[43];
+    if (scan[40] != moduleSlot ||
+        !((moduleSlot == 0x28 && strategiesSlot == 0x20) || (moduleSlot == 0x30 && strategiesSlot == 0x28)))
         return false;
     if (locate::RelTarget(assign + 0x4e, assign + 0x52) != wanted ||
         locate::RelTarget(addCall + 25, addCall + 29) != add)
@@ -132,8 +138,8 @@ inline bool Locate(const locate::Image& image, Locations& out) {
     out.systemId = groupSystem[51];
     out.countryId = groupCountry[39];
     out.ministerModule = strategyReader[3];
-    out.moduleAiSlot = strategyReader[9];
-    out.aiStrategiesSlot = strategyReader[43];
+    out.moduleAiSlot = moduleSlot;
+    out.aiStrategiesSlot = strategiesSlot;
     out.hostileList = static_cast<uint32_t>(locate::Disp32(strategyReader + 25));
     out.strategiesEntries = strategyLoop[3];
     out.strategiesCount = strategyReader[50];

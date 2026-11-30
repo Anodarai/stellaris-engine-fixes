@@ -19,4 +19,21 @@ inline constexpr SimpleSpec kSimple[] = {
     {Kind::BorrowStore,1,0x14d6,7,7,"49 01 5D 00 4D 85 E4"},
     {Kind::EconomicConversion,0,0x4cd,10,102,"49 8B C8 48 81 E1 00 80 FF FF 4D 85 C0 7F 16 49 8B C0 25 FF 7F 00 00 48 F7 D8 48 1B C0 25 00 80 00 00 48 03 C8 48 C1 F9 0F 48 63 D1 48 8B C2 48 C1 E0 0F 4C 2B C0 B8 00 00 50 C3 4C 0F AF C0 49 C1 F8 0F 33 C0 4D 85 C0 0F 9E C0 4C 2B C0 49 81 C0 00 40 00 00 49 C1 F8 0F 49 63 C8 48 69 C2 A0 86 01 00 48 03 C8"},
 };
+inline constexpr SimpleSpec kSimple460[] = {
+    {Kind::ModifierR9,0,0x126,7,7,"4C 8D 88 A0 86 01 00"},
+    {Kind::ModifierR9,0,0x2c9,7,7,"4C 8D 88 A0 86 01 00"},
+    {Kind::ModifierR8,0,0x455,7,7,"4C 8D 80 A0 86 01 00"},
+    {Kind::ModifierR8,0,0x5e9,7,7,"4C 8D 80 A0 86 01 00"},
+    {Kind::ModifierR8,0,0x82a,7,7,"4C 8D 80 A0 86 01 00"},
+    {Kind::ModifierR9InPlace,1,0x133,7,7,"49 81 C1 A0 86 01 00"},
+    {Kind::BaseAddBorealis,0,0x1db,8,8,"49 01 14 24 4D 8B 1C 24"},
+    {Kind::BaseNavalBorealis,0,0x414,8,8,"4A 8D 04 1A 49 89 04 24"},
+    {Kind::BasePopulationBorealis,0,0x523,8,8,"49 01 0C 24 4D 8B 14 24"},
+    {Kind::BaseEconomicBorealis,0,0x758,7,7,"4C 03 D1 4D 89 14 24"},
+    {Kind::BaseTotalBorealis,0,0x974,8,8,"4B 8D 04 2A 49 89 04 24"},
+    {Kind::FinalBaseBorealis,1,0x1be,7,13,"48 8B 8D E8 00 00 00 48 03 CA 48 89 0F"},
+    {Kind::ModifierTotalBorealis,1,0x6c0,10,46,"48 8B 45 30 48 05 A0 86 01 00 49 03 C6 48 03 C3 49 03 C5 48 8B 8D A8 00 00 00 48 03 C8 4C 8B 85 E0 00 00 00 4C 03 C1 4D 03 C4 4C 03 45 08"},
+    {Kind::Envoys,1,0x358,11,11,"03 C1 48 98 48 69 F8 A0 86 01 00"},
+    {Kind::BorrowStoreBorealis,1,0x1479,7,7,"49 01 1C 24 4D 85 FF"},
+};
 } // namespace diplomacyoverflow

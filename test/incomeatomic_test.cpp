@@ -59,7 +59,9 @@ int main(int argc, char** argv) {
                                   {reinterpret_cast<uint8_t*>(l.nullResource), code + 4104},
                                   {l.drain, code}};
     uint8_t* functions[] = {l.drain, l.categorizedDrain};
-    size_t sizes[] = {numericpatterns::kAtomicDrainSize, numericpatterns::kAtomicCategorizedDrainSize};
+    using namespace numericpatterns;
+    const size_t sizes[] = {l.borealis ? kAtomicDrain460Size : kAtomicDrainSize,
+                            l.borealis ? kAtomicCategorizedDrain460Size : kAtomicCategorizedDrainSize};
     for (int i = 0; i < 2; ++i) {
         auto target = code + i * 2048;
         memcpy(target, functions[i], sizes[i]);
@@ -72,16 +74,16 @@ int main(int argc, char** argv) {
     }
     l.resources = reinterpret_cast<uint8_t**>(code + 4096);
     l.nullResource = reinterpret_cast<uint8_t**>(code + 4104);
-    std::array<uint8_t, 0x20> manager{}, nullResource{};
-    std::array<std::array<uint8_t, 0x20>, 4> resources{};
+    std::array<uint8_t, 0x80> manager{}, nullResource{};
+    std::array<std::array<uint8_t, 0x80>, 4> resources{};
     uint8_t* ptrs[4];
     for (int i = 0; i < 4; ++i) {
         ptrs[i] = resources[i].data();
-        Set(ptrs[i], 0x18, 3 - i);
+        Set(ptrs[i], l.resourceIndex, 3 - i);
     }
-    Set(nullResource.data(), 0x18, 0);
-    Set(manager.data(), 8, ptrs);
-    Set(manager.data(), 0x14, 4);
+    Set(nullResource.data(), l.resourceIndex, 0);
+    Set(manager.data(), l.resourceList, ptrs);
+    Set(manager.data(), l.resourceCount, 4);
     *l.resources = manager.data();
     *l.nullResource = nullResource.data();
     std::array<std::array<int64_t, 6>, 3> inputs{}, outputs{}, savedInput{}, savedOutput{}, expected{};
@@ -107,6 +109,8 @@ int main(int argc, char** argv) {
         savedInput = inputs;
         savedOutput = outputs;
         bool categories = n % 2 != 0;
+        if (l.unavailable)
+            resources[2][l.unavailable] = n % 3 == 0;
         reinterpret_cast<Fn>(code + (categories ? 2048 : 0))(reinterpret_cast<uint8_t*>(&categorized),
                                                              reinterpret_cast<uint8_t*>(&destination));
         expected = outputs;
@@ -129,8 +133,8 @@ int main(int argc, char** argv) {
     int64_t old;
     pass.Add(inputs[0].data(), INT64_MAX, old);
     pass.Add(inputs[0].data() + 1, -INT64_MAX, old);
-    Set(resources[0].data(), 0x18, 0);
-    Set(resources[1].data(), 0x18, 0);
+    Set(resources[0].data(), l.resourceIndex, 0);
+    Set(resources[1].data(), l.resourceIndex, 0);
     outputs[0][0] = 29;
     auto plan = incomeatomic::Plan(l, reinterpret_cast<uint8_t*>(&categorized),
                                    reinterpret_cast<uint8_t*>(&destination), false);

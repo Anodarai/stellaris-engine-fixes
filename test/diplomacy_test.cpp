@@ -171,8 +171,10 @@ int main(int argc, char** argv) {
         puts(error.c_str());
         return 1;
     }
-    for (size_t i = 0; i < diplomacyoverflow::kMultiplyCount; ++i)
-        MultiplyTest(diplomacyoverflow::kMultiply[i], loc.blocks[i]);
+    for (size_t i = 0; i < diplomacyoverflow::kMultiplyCount; ++i) {
+        const auto& block = loc.blocks[i];
+        MultiplyTest(*static_cast<const diplomacyoverflow::MultiplySpec*>(block.data), block);
+    }
     SumTests();
     FreeLibrary(mod);
     printf("diplomacy: 19 native multiply blocks, 380000 parity cases, aggregate boundaries; %d failures\n", failures);

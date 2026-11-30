@@ -45,16 +45,20 @@ int main(int argc, char** argv) {
                     state.nextLevel, state.queueData, state.queueCount, state.buildable, state.definitionData,
                     state.definitionCount);
         ok = state.modules == 0x5e0 && state.moduleCount == 0x5ec && state.buildings == 0x5f8 &&
-             state.buildingCount == 0x604 && state.level == 0x890 && state.nextLevel == 0x100 &&
-             state.queueData == 0x20 && state.queueCount == 0x2c && state.buildable == 0x18 &&
-             state.definitionData == 0x50 && state.definitionCount == 0x5c;
+             state.buildingCount == 0x604 && state.level == 0x890 && state.queueData == 0x20 &&
+             state.queueCount == 0x2c && state.buildable == 0x18 &&
+             // 4.5.x, then 4.6.0 (the level type and the definition database grew)
+             ((state.nextLevel == 0x100 && state.definitionData == 0x50 && state.definitionCount == 0x5c) ||
+              (state.nextLevel == 0x138 && state.definitionData == 0x58 && state.definitionCount == 0x64));
     }
     starbasetemplates::IconLocations icons;
     ok = ok && starbasetemplates::LocateIcons(image, icons, error);
     if (ok) {
         std::printf("icons: apply=%zx keep scale=%zx set scale slot=%zx\n", icons.apply - base, icons.keepScale - base,
                     icons.setScaleSlot);
-        ok = icons.setScaleSlot == 0x340; // CButtonStandard::SetScale(float) in the GOG 4.5.2 PDB
+        // CButtonStandard::SetScale(float): 0x340 in the GOG 4.5.2 PDB, 0x348 in 4.6.0
+        ok = icons.setScaleSlot == guislots::Slot(guislots::kSetScale) &&
+             guislots::g_shift == (icons.setScaleSlot == 0x340 ? 0 : 8);
     }
     starbasetemplates::EditorLocations editor;
     ok = ok && starbasetemplates::LocateEditor(image, state, editor, error);
@@ -64,8 +68,11 @@ int main(int argc, char** argv) {
                     editor.componentName ? editor.componentName - base : size_t(0), editor.componentType);
         // The level's lists sit just before _pNextLevel (PDB); the capacity pair moves with the build.
         // _StarbaseType is 0x2d8 in the 4.5.2 GOG PDB; the others agree.
-        ok = editor.levelModuleSlots == 0xdc && editor.levelBuildingSlots == 0xf4 && editor.componentName &&
-             editor.componentType == 0x2d8 && editor.moduleCapacity > state.buildingCount &&
+        // 4.6.0: the level type grew by 0x38 before the lists, the component by 0x38 before _Name.
+        const bool v46 = state.nextLevel == 0x138;
+        ok = editor.levelModuleSlots == (v46 ? 0x114 : 0xdc) && editor.levelBuildingSlots == (v46 ? 0x12c : 0xf4) &&
+             editor.componentName && editor.componentType == (v46 ? 0x310 : 0x2d8) &&
+             editor.moduleCapacity > state.buildingCount &&
              editor.moduleCapacity < 0x4000;
     }
     if (ok) {

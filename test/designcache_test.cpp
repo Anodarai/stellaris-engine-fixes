@@ -50,8 +50,9 @@ void __fastcall Capture(uint8_t* stat, int64_t* value, uint32_t, void*, int mode
     captured.push_back({size_t(stat - captureBase), *value, mode});
 }
 void ModifierTests(designcache::Locations& l) {
+    size_t size = l.stats.single ? numericpatterns::kDesignAddModifier460Size : numericpatterns::kDesignAddModifierSize;
     auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
-    memcpy(code, l.functions[5], numericpatterns::kDesignAddModifierSize);
+    memcpy(code, l.functions[5], size);
     code[4096] = 0xff;
     code[4097] = 0x25;
     memset(code + 4098, 0, 4);
@@ -62,7 +63,7 @@ void ModifierTests(designcache::Locations& l) {
     auto cell = reinterpret_cast<uint8_t**>(code + 4200);
     *cell = definitions.data();
     l.stats.modifierTypes = cell;
-    for (size_t off = 0; off + 4 <= numericpatterns::kDesignAddModifierSize; ++off) {
+    for (size_t off = 0; off + 4 <= size; ++off) {
         auto target = shipstats::Relative(l.functions[5], off);
         uint8_t* to = nullptr;
         if (target == l.functions[1])
@@ -79,7 +80,7 @@ void ModifierTests(designcache::Locations& l) {
     captureBase = stats.data();
     std::vector<int> ids;
     for (const auto& spec : designcache::kModifiers)
-        ids.push_back(spec.id);
+        ids.push_back(spec.Id(l));
     std::vector<int64_t> values(ids.size() * 2);
     Set(mods.data(), 0x10, ids.data());
     Set(mods.data(), 0x1c, int(ids.size()));
@@ -105,10 +106,10 @@ void ModifierTests(designcache::Locations& l) {
     definitions.assign(definitions.size(), 0);
     *cell = definitions.data();
     for (size_t i = 0; i < ids.size(); ++i)
-        if (ids[i] == 0x66)
+        if (ids[i] == (l.stats.single ? 0x69 : 0x66))
             values[i * 2] = INT64_MAX;
     std::array<uint8_t, 0x110> record{};
-    designcache::Pass pass(stats.data(), record.data());
+    designcache::Pass pass(stats.data(), record.data(), l.sectionSpeed, l.componentPower);
     pass.poweredComponents = INT32_MAX;
     {
         designcache::Scope scope(pass);
@@ -130,20 +131,25 @@ void TestBlock(designcache::Locations& l, int index) {
     body.Put({0x48, 0xbb});
     body.U64(uint64_t(INT64_MIN));
     Tail(body, &C::rbx);
+    size_t scale = 0;
     if (index) {
-        for (size_t offset : {size_t(0x26e), size_t(0x277)}) {
-            size_t at = start + offset - 0xab;
+        const bool is460 = l.stats.single != nullptr;
+        size_t entry = size_t(live.at - l.excess);
+        const size_t invalidBranches[] = {is460 ? 0x26du : 0x26eu, is460 ? 0x276u : 0x277u};
+        for (size_t offset : invalidBranches) {
+            size_t at = start + offset - entry;
             int32_t delta = static_cast<int32_t>(invalid - at - 6);
             memcpy(body.b.data() + at + 2, &delta, 4);
         }
-        int32_t rel = static_cast<int32_t>(12000 - (start + 0x1e7 - 0xab + 4));
-        memcpy(body.b.data() + start + 0x1e7 - 0xab, &rel, 4);
+        scale = start + (is460 ? 0x1e6 : 0x1e7) - entry;
+        int32_t rel = static_cast<int32_t>(12000 - (scale + 4));
+        memcpy(body.b.data() + scale, &rel, 4);
     }
     memcpy(code, body.b.data(), body.b.size());
     memcpy(code + 4096, body.b.data(), body.b.size());
     if (index) {
-        int32_t rel = static_cast<int32_t>(12000 - (4096 + start + 0x1e7 - 0xab + 4));
-        memcpy(code + 4096 + start + 0x1e7 - 0xab, &rel, 4);
+        int32_t rel = static_cast<int32_t>(12000 - (4096 + scale + 4));
+        memcpy(code + 4096 + scale, &rel, 4);
         l.excessScale = reinterpret_cast<int64_t*>(code + 12000);
     }
     numericpatch::Block block;
@@ -222,7 +228,7 @@ void ScopeTests(designcache::Locations& l) {
     using numeric::Integer;
     std::array<uint8_t, 0x340> stats{};
     std::array<uint8_t, 0x110> record{};
-    designcache::Pass pass(stats.data(), record.data());
+    designcache::Pass pass(stats.data(), record.data(), l.sectionSpeed, l.componentPower);
     {
         designcache::Scope scope(pass);
         designcache::Add(l, stats.data(), INT64_MAX, 0);
@@ -231,7 +237,7 @@ void ScopeTests(designcache::Locations& l) {
         Check(designcache::GetTerms(stats.data()).Value() == Integer(INT64_MAX),
               "rebuild captures exact contributions before native metadata merging");
         std::array<uint8_t, 0x340> nestedStats{};
-        designcache::Pass nested(nestedStats.data(), record.data());
+        designcache::Pass nested(nestedStats.data(), record.data(), l.sectionSpeed, l.componentPower);
         {
             designcache::Scope nestedScope(nested);
             designcache::Add(l, stats.data(), -1, 0);
@@ -241,7 +247,7 @@ void ScopeTests(designcache::Locations& l) {
         Check(designcache::current == &pass, "nested rebuild restores owner");
     }
     Check(!designcache::current, "rebuild drops pointer state at end");
-    designcache::Pass reused(stats.data(), record.data());
+    designcache::Pass reused(stats.data(), record.data(), l.sectionSpeed, l.componentPower);
     Check(reused.stats[0].Value().Zero(), "reused address has no stale wide sum");
     std::array<uint8_t, 0x48> description{};
     Set(stats.data(), 0x10, description.data());
@@ -289,6 +295,7 @@ void GroupTests() {
     Check(!designcache::group, "grouped descriptions discard pointer state at return");
 }
 void SpecialTests(designcache::Locations& l) {
+    const bool is460 = l.stats.single != nullptr;
     auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 32768, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
     struct Binding {
         const uint8_t* from;
@@ -303,13 +310,17 @@ void SpecialTests(designcache::Locations& l) {
         components.defines[i] = reinterpret_cast<int64_t*>(code + 18000 + i * 8);
     }
     uint8_t* sources[] = {l.functions[4], components.functions[0], components.functions[1], components.mean};
-    size_t sizes[] = {numericpatterns::kDesignAddSpecialSize, numericpatterns::kWeaponDamageSize,
-                      numericpatterns::kStrikeCraftDamageSize, numericpatterns::kComponentRangeMeanSize};
+    using namespace numericpatterns;
+    const size_t sizes[] = {is460 ? kDesignAddSpecial460Size : kDesignAddSpecialSize,
+                            is460 ? kWeaponDamage460Size : kWeaponDamageSize,
+                            is460 ? kStrikeCraftDamage460Size : kStrikeCraftDamageSize,
+                            kComponentRangeMeanSize};
     for (size_t i = 0; i < 4; ++i)
         bindings.push_back({sources[i], code + i * 4096});
     // Modifier/list bookkeeping has no numeric effect on these nine cache fields.
     code[19000] = 0xc3;
-    for (size_t offset : {size_t(0x4a), size_t(0x6c), size_t(0x45f)})
+    const size_t bookkeeping[] = {0x4a, 0x6c, is460 ? 0x4a2u : 0x45fu};
+    for (size_t offset : bookkeeping)
         bindings.push_back({shipstats::Relative(l.functions[4], offset), code + 19000});
     for (size_t i = 0; i < 4; ++i) {
         auto target = code + i * 4096;
@@ -325,11 +336,12 @@ void SpecialTests(designcache::Locations& l) {
     std::array<uint8_t, 0x600> design{};
     std::array<uint8_t, 0x1400> weapon{}, strike{};
     void* vt[9]{};
+    vt[1] = reinterpret_cast<void*>(&ComponentValid);
     vt[8] = reinterpret_cast<void*>(&ComponentValid);
     Set(weapon.data(), 0, vt);
     Set(strike.data(), 0, vt);
     weapon[0x60] = strike[0x60] = 1;
-    strike[0x1e1] = 2;
+    strike[l.componentKind] = 2;
     std::mt19937_64 rng(71134);
     for (int n = 0; n < 10000; ++n) {
         design.fill(0);
@@ -339,10 +351,10 @@ void SpecialTests(designcache::Locations& l) {
             *const_cast<int64_t*>(d) = int64_t(rng() % 200000) + 100000;
         for (auto c : {weapon.data(), strike.data()})
             for (size_t o = 0x11c8; o < 0x1330; o += 8)
-                Set(c, o, int64_t(rng() % 200000) - 10000);
-        Set(strike.data(), 0x11c8, int(rng() % 20));
-        Set(strike.data(), 0x11e8, int64_t(rng() % 200000) + 100000);
-        weapon[0x1330] = strike[0x11e0] = 0;
+                Set(c, o - components.fieldShift, int64_t(rng() % 200000) - 10000);
+        Set(strike.data(), 0x11c8 - components.fieldShift, int(rng() % 20));
+        Set(strike.data(), 0x11e8 - components.fieldShift, int64_t(rng() % 200000) + 100000);
+        weapon[0x1330 - components.fieldShift] = strike[0x11e0 - components.fieldShift] = 0;
         for (auto c : {weapon.data(), strike.data(), weapon.data()}) {
             designcache::AddSpecial(l, design.data(), c);
             reinterpret_cast<Fn>(code)(design.data(), c);

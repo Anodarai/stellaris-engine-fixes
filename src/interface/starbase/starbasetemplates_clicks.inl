@@ -85,7 +85,8 @@ void StarbaseClickImpl(StarbaseControl* control) {
         return;
     auto* idler = *g_navigation.locations.idler;
     auto* gui = Field<uint8_t*>(control->root, 0xb10);
-    if (!idler || !gui || Field<uint8_t*>(gui, 0x300) || Field<uint8_t*>(idler, 0xdd0) || Field<uint8_t*>(idler, 0xdd8))
+    if (!idler || !gui || Field<uint8_t*>(gui, 0x300) || Field<uint8_t*>(idler, g_navigation.locations.activeFleetOrder) ||
+        Field<uint8_t*>(idler, g_navigation.locations.activeMegaAction))
         return;
     auto* view = control->view;
     g_starbaseView = StarbaseSlotOfControl(control);

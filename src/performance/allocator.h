@@ -29,6 +29,10 @@
 
 #include "heap_patterns.h"
 
+#ifdef SEF_CHECK_GAME_VERSION
+#include "../core/gameversion.h"
+#endif
+
 #ifndef SEF_HOST_EXE
 #define SEF_HOST_EXE L"stellaris.exe"
 #endif
@@ -102,11 +106,42 @@ inline void ApplySetting(Settings& st, const wchar_t* key, const wchar_t* value)
     lstrcpynW(list[count++], name, 64);
 }
 
+inline void ParseSettingsLine(Settings& st, bool& inSection, wchar_t* line) {
+    while (IsSpace(*line))
+        ++line;
+    wchar_t* end = line + lstrlenW(line);
+    while (end > line && IsSpace(end[-1]))
+        *--end = 0;
+    if (*line == 0 || *line == L';' || *line == L'#')
+        return;
+    if (*line == L'[') {
+        inSection = KeyIs(line, L"[mimalloc]");
+        return;
+    }
+    if (!inSection)
+        return;
+    wchar_t* eq = line;
+    while (*eq && *eq != L'=')
+        ++eq;
+    if (*eq != L'=') {
+        ++st.badCount;
+        return;
+    }
+    wchar_t* keyEnd = eq;
+    while (keyEnd > line && IsSpace(keyEnd[-1]))
+        --keyEnd;
+    *keyEnd = 0;
+    wchar_t* value = eq + 1;
+    while (IsSpace(*value))
+        ++value;
+    ApplySetting(st, line, value);
+}
+
 inline void ReadSettings(HMODULE self) {
     Settings& st = g_settings;
-    static wchar_t path[MAX_PATH];
-    DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH)
+    static wchar_t path[32768];
+    DWORD n = GetModuleFileNameW(nullptr, path, _countof(path));
+    if (n == 0 || n >= _countof(path))
         return;
     const wchar_t* exe = path;
     for (const wchar_t* p = path; *p; ++p) {
@@ -116,70 +151,53 @@ inline void ReadSettings(HMODULE self) {
     if (lstrcmpiW(exe, SEF_HOST_EXE) != 0)
         return;
     st.hostMatches = true;
+#ifdef SEF_CHECK_GAME_VERSION
+    gameversion::g_hostBuild = gameversion::Read(path);
+    if (!gameversion::g_hostBuild.build)
+        return;
+#endif
 
-    n = GetModuleFileNameW(self, path, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH)
+    n = GetModuleFileNameW(self, path, _countof(path));
+    if (n == 0 || n >= _countof(path))
         return;
     wchar_t* slash = path;
     for (wchar_t* p = path; *p; ++p) {
         if (*p == L'\\')
             slash = p + 1;
     }
-    if (lstrcpynW(slash, L"stellaris-engine-fixes.ini", MAX_PATH - static_cast<int>(slash - path)) == nullptr)
+    constexpr wchar_t iniName[] = L"stellaris-engine-fixes.ini";
+    if (_countof(path) - (slash - path) < _countof(iniName))
         return;
+    lstrcpynW(slash, iniName, _countof(iniName));
 
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE)
         return;
-    static char raw[16384];
-    DWORD got = 0;
-    BOOL ok = ReadFile(f, raw, sizeof(raw) - 1, &got, nullptr);
-    CloseHandle(f);
-    if (!ok)
-        return;
-    st.fileFound = true;
-
-    // Line by line; settings are ASCII, values are copied as bytes.
+    // Read the whole INI in chunks. New settings may move [mimalloc] further down.
+    // Settings use ASCII. Keep partial lines across reads, including the last line.
+    static unsigned char raw[4096];
     static wchar_t line[512];
     bool inSection = false;
-    for (DWORD i = 0; i < got;) {
-        int len = 0;
-        for (; i < got && raw[i] != '\n'; ++i) {
-            if (len < 511)
-                line[len++] = static_cast<unsigned char>(raw[i]);
+    size_t len = 0;
+    DWORD got = 0;
+    while (ReadFile(f, raw, sizeof(raw), &got, nullptr)) {
+        st.fileFound = true;
+        if (got == 0) {
+            line[len] = 0;
+            ParseSettingsLine(st, inSection, line);
+            break;
         }
-        ++i;
-        line[len] = 0;
-        wchar_t* s = line;
-        while (IsSpace(*s))
-            ++s;
-        wchar_t* end = s + lstrlenW(s);
-        while (end > s && IsSpace(end[-1]))
-            *--end = 0;
-        if (*s == 0 || *s == L';' || *s == L'#')
-            continue;
-        if (*s == L'[') {
-            inSection = KeyIs(s, L"[mimalloc]");
-            continue;
+        for (DWORD i = 0; i < got; ++i) {
+            if (raw[i] == '\n') {
+                line[len] = 0;
+                ParseSettingsLine(st, inSection, line);
+                len = 0;
+            } else if (len + 1 < _countof(line)) {
+                line[len++] = raw[i];
+            }
         }
-        if (!inSection)
-            continue;
-        wchar_t* eq = s;
-        while (*eq && *eq != L'=')
-            ++eq;
-        if (*eq != L'=') {
-            ++st.badCount;
-            continue;
-        }
-        wchar_t* keyEnd = eq;
-        while (keyEnd > s && IsSpace(keyEnd[-1]))
-            --keyEnd;
-        *keyEnd = 0;
-        wchar_t* value = eq + 1;
-        while (IsSpace(*value))
-            ++value;
-        ApplySetting(st, s, value);
     }
+    CloseHandle(f);
     if (st.disabled) { // off: mimalloc stays unused, so its options do not matter
         for (int k = 0; k < st.setCount; ++k)
             SetEnvironmentVariableW(st.set[k], nullptr);

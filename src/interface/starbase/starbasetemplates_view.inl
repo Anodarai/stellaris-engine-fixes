@@ -250,7 +250,7 @@ void StarbaseRefreshViewCpp(uint8_t* view) {
         // CStarbaseDefensesTabController::Setup hands the whole Defenses tab its own tooltip handler
         // (recursively), which has nothing for our icon. Put ours back every frame: one store.
         if (auto* icon = starbaseView ? g_autoUpgradeToggle.button : nullptr)
-            uinavigation::Method<uinavigation::PointerMethod>(icon, 0x220)(
+            uinavigation::Method<uinavigation::PointerMethod>(icon, guislots::Slot(guislots::kSetTooltipHandler))(
                 icon, reinterpret_cast<uint8_t*>(&g_autoUpgradeTooltip));
         // The shipyard checkbox follows the selected starbase every frame (a few field reads).
         if (starbaseView)

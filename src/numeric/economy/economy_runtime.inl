@@ -321,7 +321,7 @@ bool ReadIncome(uint8_t* source, int64_t* output, uint8_t* resource, void* toolt
     try {
         auto value = (tooltip ? incomeatomic::FormattedResource(g_incomeProduction.tables, g_incomeProduction.pass,
                                                                 source, resource, static_cast<uint8_t*>(tooltip))
-                              : incomeatomic::ReadResource(g_incomeProduction.pass, source, resource))
+                              : incomeatomic::ReadResource(g_incomeProduction.tables, g_incomeProduction.pass, source, resource))
                          .Clamp();
         // The result first: a fault in the native tooltip formatter must not leave *output unwritten.
         writing = true;
@@ -361,7 +361,8 @@ void InstallIncomeProduction(HMODULE self, const locate::Image& image) {
         return;
     }
     BlockInstall blocks;
-    blocks.AddAll(l.producers.blocks);
+    for (size_t i = 0; i < l.producers.count; ++i)
+        blocks.Add(l.producers.blocks[i]);
     blocks.AddAll(l.boundaries);
     if (!blocks.Prepare()) {
         Log(LogLevel::Error, "income_production", "cannot prepare stubs; off");
@@ -370,7 +371,7 @@ void InstallIncomeProduction(HMODULE self, const locate::Image& image) {
     // The second number of each entry is how many bytes of whole instructions the jump replaces
     // at that function's start.
     const JumpHook hooks[] = {
-        {l.tables.roots[0], 14, reinterpret_cast<void*>(&IncomeProductionPass<0>)},
+        {l.tables.roots[0], l.tables.borealis ? 15u : 14u, reinterpret_cast<void*>(&IncomeProductionPass<0>)},
         {l.tables.roots[1], 18, reinterpret_cast<void*>(&IncomeProductionPass<1>)},
         {l.tables.drain, 14, reinterpret_cast<void*>(&IncomeProductionDrain<0>)},
         {l.tables.categorizedDrain, 14, reinterpret_cast<void*>(&IncomeProductionDrain<1>)},
@@ -386,7 +387,8 @@ void InstallIncomeProduction(HMODULE self, const locate::Image& image) {
         return;
     }
     Log(LogLevel::Info, "income_production",
-        "116 atomic additions, reads, stores, compare/subtract and drains within joined pass lifetimes");
+        "%zu atomic additions, reads, stores, compare/subtract and drains within joined pass lifetimes",
+        l.producers.count);
 }
 
 // ---- income_target_arithmetic and income_forecast_arithmetic ----

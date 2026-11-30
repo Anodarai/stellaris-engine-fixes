@@ -32,24 +32,26 @@ struct Locations {
     uint8_t* modifier = nullptr;
     uint8_t* mean = nullptr;
     numericpatch::Block blocks[2];
+    size_t fieldShift = 0;
     // Defines at 558,560,568,570,578,580,588,590,598,5a0 in the reviewed build.
     const int64_t* defines[10]{};
 };
 inline Integer Damage(const Locations& l, const uint8_t* component, bool strike, bool weighted) {
-    auto value = [&](size_t offset) { return Integer(Read<int64_t>(component, offset)); };
+    auto field = [&](size_t offset) { return component + (offset - l.fieldShift); };
+    auto value = [&](size_t offset) { return Integer(Read<int64_t>(field(offset), 0)); };
     auto factor = [&](size_t index) { return Integer(*l.defines[index]); };
     Integer result;
     if (strike) {
-        result = Mean(component + 0x1250) * Integer(Read<int>(component, 0x11c8));
+        result = Mean(field(0x1250)) * Integer(Read<int>(field(0x11c8), 0));
         auto denominator = value(0x11e8);
         if (!denominator.Positive())
             denominator = Integer(100000);
         result = Divide(result, denominator);
     } else {
-        auto denominator = (value(0x11e0) + Mean(component + 0x11d0)) / Integer(10);
+        auto denominator = (value(0x11e0) + Mean(field(0x11d0))) / Integer(10);
         if (denominator < Integer(100))
             denominator = Integer(100);
-        result = Mul(Divide(Mean(component + 0x1218), denominator), value(0x11f8));
+        result = Mul(Divide(Mean(field(0x1218)), denominator), value(0x11f8));
     }
     if (!weighted)
         return result;
@@ -66,7 +68,7 @@ inline Integer Damage(const Locations& l, const uint8_t* component, bool strike,
     }
     result = Mul(result, weights);
     result = Mul(result, Integer(100000) + Mul(Integer(100000) - value(strike ? 0x1210 : 0x1200), factor(2)));
-    uint8_t category = component[strike ? 0x11e0 : 0x1330];
+    uint8_t category = *field(strike ? 0x11e0 : 0x1330);
     if (category == 1 || category == 2)
         result = Mul(result, factor(category - 1));
     return result;
@@ -86,10 +88,21 @@ template <bool Strike> bool Hook(numericpatch::Context& c, const void* data) {
     }
 }
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
-    l.functions[0] = locate::FindOne(image, "weapon average damage", numericpatterns::kWeaponDamage, error);
-    l.functions[1] = locate::FindOne(image, "strike craft average damage", numericpatterns::kStrikeCraftDamage, error);
-    l.modifier = locate::FindOne(image, "component modifier sum", numericpatterns::kComponentModifier, error);
-    l.mean = locate::FindOne(image, "component range mean", numericpatterns::kComponentRangeMean, error);
+    using namespace numericpatterns;
+    auto old = locate::FindInCode(image, kWeaponDamage, 2);
+    auto now = locate::FindInCode(image, kWeaponDamage460, 2);
+    if (old.size() + now.size() != 1) {
+        error = old.empty() && now.empty() ? "weapon average damage: not found" : "weapon average damage: ambiguous";
+        return false;
+    }
+    bool is460 = !now.empty();
+    l.functions[0] = is460 ? now.front() : old.front();
+    l.fieldShift = is460 ? 0x58 : 0;
+    l.functions[1] = locate::FindOne(image, "strike craft average damage",
+                                    is460 ? kStrikeCraftDamage460 : kStrikeCraftDamage, error);
+    l.modifier = locate::FindOne(image, "component modifier sum", is460 ? kComponentModifier460 : kComponentModifier,
+                                 error);
+    l.mean = locate::FindOne(image, "component range mean", kComponentRangeMean, error);
     if (!l.functions[0] || !l.functions[1] || !l.modifier || !l.mean)
         return false;
     const size_t weaponOffsets[] = {0x8a4, 0x8e2, 0x794, 0x4f0, 0x5d0, 0x465, 0, 0x348, 0x3da, 0x1a9};

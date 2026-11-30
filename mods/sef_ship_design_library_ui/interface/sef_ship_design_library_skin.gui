@@ -1,0 +1,103 @@
+# The look and place of stellaris-engine-fixes' ship design library (Ship Designer > Design library).
+#
+# The game never shows this window. The DLL looks up "sef_ship_design_library_skin" and clones one
+# of its button types for each control. Without this mod, or for a type left out here, it clones a
+# vanilla button with the same kind of sprite (a solid backdrop, standard and see-through buttons).
+#
+# Two types are placed where they say, relative to the ship designer window (vanilla 1272x642;
+# Orientation picks the corner, as everywhere in the game's interface):
+#   toggle      the "Design Library" button. Default: in the empty foot of the stats box, below
+#               Cloaking Strength and above the Auto-upgrade bar, kept to the lower right corner.
+#   background  the most room the panel may take: the controls are laid out inside it, its height
+#               sets how many rows the list can have (4 to 16), and the backdrop then shrinks to end
+#               below the last row shown. Default: right of the window, as tall as it. At least 200
+#               wide; shorter than 8 rows' worth, it grows.
+# Move or resize these two to fit another UI mod; check the log line "in the ...x... designer:
+# button at ..., panel ... at ..." under ship_design_library in stellaris-engine-fixes.log.
+#
+# The DLL sets the size and position of every other control, so for those only the look matters:
+#   action      Save current, Load selected, Delete, Close
+#   pager       < and >
+#   label       the page line and the status line: text with no frame
+#   row         the saved designs; left-aligned (the DLL indents the text)
+#
+# Use resizable sprites (corneredTileSpriteType). Every type must be a plain buttonType. Only
+# vanilla sprite names are used, so a UI mod that restyles them restyles this panel too.
+
+guiTypes = {
+	containerWindowType = {
+		name = "sef_ship_design_library_skin"
+		position = { x = 0 y = 0 }
+		size = { x = 0 y = 0 }
+
+		buttonType = {
+			name = "toggle"
+			quadTextureSprite = "GFX_tiling_button_standard"
+			size = { x = 200 y = 28 }
+			position = { x = -232 y = -127 }
+			Orientation = "LOWER_RIGHT"
+			buttonFont = "cg_16b"
+			font = "cg_16b"
+			clicksound = "tab_click"
+			oversound = mouse_over
+		}
+
+		buttonType = {
+			name = "background"
+			quadTextureSprite = "GFX_tile_outliner_bg_solid"
+			size = { x = 340 y = 642 }
+			position = { x = 6 y = 0 }
+			Orientation = "UPPER_RIGHT"
+			clicksound = no_sound
+			oversound = no_sound
+		}
+
+		buttonType = {
+			name = "action"
+			quadTextureSprite = "GFX_tiling_button_standard"
+			size = { x = 160 y = 24 }
+			position = { x = 0 y = 0 }
+			Orientation = "UPPER_LEFT"
+			buttonFont = "cg_16b"
+			font = "cg_16b"
+			clicksound = interface
+			oversound = mouse_over
+		}
+
+		buttonType = {
+			name = "pager"
+			quadTextureSprite = "GFX_tiling_button_standard_seethrough"
+			size = { x = 44 y = 24 }
+			position = { x = 0 y = 0 }
+			Orientation = "UPPER_LEFT"
+			buttonFont = "cg_16b"
+			font = "cg_16b"
+			clicksound = "tab_click"
+			oversound = mouse_over
+		}
+
+		buttonType = {
+			name = "label"
+			quadTextureSprite = "GFX_invisible"
+			size = { x = 200 y = 24 }
+			position = { x = 0 y = 0 }
+			Orientation = "UPPER_LEFT"
+			buttonFont = "cg_16b"
+			font = "cg_16b"
+			oversound = no_sound
+		}
+
+		buttonType = {
+			name = "row"
+			quadTextureSprite = "GFX_dark_area_frame_button"
+			size = { x = 320 y = 24 }
+			position = { x = 0 y = 0 }
+			Orientation = "UPPER_LEFT"
+			buttonFont = "cg_16b"
+			font = "cg_16b"
+			format = left
+			clicksound = "select_click"
+			oversound = mouse_over
+		}
+	}
+}

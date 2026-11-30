@@ -1,0 +1,6 @@
+spriteTypes = {
+	spriteType = {
+		name = "GFX_sef_giga_user_preset_bg"
+		textureFile = "gfx/interface/menu_ui/sef_giga_user_preset_card.dds"
+	}
+}

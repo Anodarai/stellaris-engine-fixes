@@ -48,6 +48,33 @@ int64_t Reference(int64_t raw) {
     return result + fraction;
 }
 
+void TestBounded(uint8_t* function) {
+    using Fn = int64_t* (*)(int64_t*, const int64_t*);
+    constexpr int64_t cap = 0xffffffffffff;
+    auto* copy = Executable({function, function + numericpatterns::kBoundedBinaryToDecimal460Size});
+    Check(copy != nullptr, "allocate native bounded conversion");
+    if (!copy)
+        return;
+    auto run = reinterpret_cast<Fn>(copy);
+    auto sample = [&](int64_t raw) {
+        int64_t whole = raw / 32768;
+        int64_t expected = whole > cap / 100000 ? cap : whole < -cap / 100000 ? -cap : Reference(raw);
+        int64_t result = 0;
+        Check(run(&result, &raw) == &result && result == expected, "native bounded conversion");
+    };
+    for (int64_t raw = -32768; raw <= 32768; ++raw)
+        sample(raw);
+    for (int64_t center : {INT64_C(2147483648) * 32768, (cap / 100000 + 1) * 32768})
+        for (int offset = -32768; offset <= 32768; ++offset) {
+            sample(center + offset);
+            sample(-center + offset);
+        }
+    sample(INT64_MIN);
+    sample(INT64_MAX);
+    VirtualFree(copy, 0, MEM_RELEASE);
+    puts("  bounded native conversion retains the whole part past INT32_MAX");
+}
+
 void Test(const char* path) {
     HMODULE module = LoadLibraryExA(path, nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     Check(module != nullptr, "map executable");
@@ -58,7 +85,12 @@ void Test(const char* path) {
     fixedpointoverflow::Locations loc{};
     std::string error;
     if (!fixedpointoverflow::Locate(img, loc, error)) {
-        Check(false, error.c_str());
+        if (auto* native = fixedpointoverflow::LocateBoundedConversion(img)) {
+            printf("%s: native bounded conversion +%llX\n", path, static_cast<unsigned long long>(native - base));
+            TestBounded(native);
+        } else {
+            Check(false, error.c_str());
+        }
         FreeLibrary(module);
         return;
     }

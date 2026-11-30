@@ -40,7 +40,7 @@ bool InstallSaves(const locate::Image& img) {
     }
     // Install save tracking after the load and new-game hooks.
     auto newGame =
-        InstallJumpHook(g_saves.newGame, locate::kNewGameStartedStolenBytes, reinterpret_cast<void*>(&NewGameHook));
+        InstallJumpHook(g_saves.newGame, g_saves.newGameStolen, reinterpret_cast<void*>(&NewGameHook));
     auto load =
         newGame ? InstallJumpHook(g_saves.load, locate::kGameStateLoadStolenBytes, reinterpret_cast<void*>(&LoadHook))
                 : nullptr;
@@ -248,6 +248,10 @@ void InstallScriptStorage(HMODULE self, const locate::Image& img) {
         Log(LogLevel::Warn, "script_storage", "%s; run is off", error.c_str());
     }
     g_storeOn = true;
+    if (g_vars.interned)
+        Log(LogLevel::Info, "script_storage",
+            "variables by interned id: create +%llX, find +%llX, has +%llX, value +%llX", Rva(g_vars.createFlag),
+            Rva(g_vars.findFlag), Rva(g_vars.has), Rva(g_vars.value));
     Log(LogLevel::Info, "script_storage",
         "on; log = \"@sef:...\"; variables: access +%llX, get +%llX, set +%llX, map +0x%zx (value +0x%zx); "
         "log text call +%llX; multiplayer flag +0x%zx; data in sefdata\\",

@@ -22,8 +22,12 @@ LINUX_IMAGE = re.compile(r'stellaris_?(\d+)_linux', re.IGNORECASE)
 UNIT_TESTS = (
     'logging_test',
     'proxy_test',
+    'versioncheck_test',
     'game_imports_test',
     'natsort_test',
+    'headless_test',
+    'hyperlanechoice_test',
+    'hyperlanedistances_test',
     'pathcache_test',
     'income_test',
     'incomeaccumulator_test',
@@ -42,6 +46,7 @@ UNIT_TESTS = (
 )
 IMAGE_TESTS = (
     'proxy_test',
+    'versioncheck_test',
     'locate_test',
     'uishortcuts_test',
     'mpchecksum_test',
@@ -73,6 +78,7 @@ IMAGE_TESTS = (
     'numeric-install-test/numeric_install_test',
     'starbasetemplates_native_test',
     'shipdesignlibrary_native_test',
+    'spawnsystem_native_test',
     'starbase-install-test/starbasetemplates_install_test',
 )
 ORACLES = ('test_numeric_math', 'test_numeric_big', 'test_combat_math')
@@ -199,6 +205,7 @@ def main():
         results = report['unit_tests']
         for name in UNIT_TESTS:
             results.append(run(report_dir, 'unit', Path(name).name, [BUILD / f'{name}.exe']))
+        results.append(run(report_dir, 'unit', 'sef-updater', [BUILD / 'winmm/sef-updater.exe', '--self-test']))
         for name in ORACLES:
             results.append(run(report_dir, 'unit', name, [sys.executable, ROOT / 'tools' / f'{name}.py']))
         summarize('Unit tests and arithmetic oracles', results)

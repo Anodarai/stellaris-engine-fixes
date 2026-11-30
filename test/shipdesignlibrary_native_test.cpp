@@ -43,6 +43,41 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "globals coincide\n");
         return 1;
     }
+    // The layout read from the code: the GOG 4.5.2 PDB's in every 4.5.x build; in 4.6.0 the values
+    // checked by aligning paired 4.5.4/4.6.0 functions (re/ship_design_library.md, "4.6.0").
+    const auto& y = l.layout;
+    std::printf("layout: component key %zx, section key %zx slots %zx/%zx sizes %zx/%zx all %zx fits %zx/%zx\n",
+                y.componentKey, y.sectionKey, y.sectionSlots, y.sectionSlotCount, y.sectionSizes, y.sectionSizeCount,
+                y.sectionAllSizes, y.sectionFits, y.sectionFitCount);
+    std::printf("layout: ship size slots %zx/%zx required %zx/%zx db %zx/%zx, set key %zx components %zx/%zx, "
+                "templates %zx %zx %zx %zx %zx\n",
+                y.shipSizeSlots, y.shipSizeSlotCount, y.shipSizeRequiredSets, y.shipSizeRequiredSetCount,
+                y.shipSizeDbData, y.shipSizeDbCount, y.setKey, y.setComponents, y.setComponentCount,
+                y.templatesSections, y.templatesSets, y.templatesComponentArrays[0], y.templatesComponentArrays[1],
+                y.templatesComponentArrays[2]);
+    const bool v46 = y.shipSizeSlots == 0xa38;
+    const bool layout =
+        v46 ? y.componentKey == 0x10 && y.sectionKey == 0x10 && y.sectionSlots == 0x1c0 &&
+                  y.sectionSlotCount == 0x1cc && y.sectionSizes == 0x230 && y.sectionSizeCount == 0x23c &&
+                  y.sectionAllSizes == 0x240 && y.sectionFits == 0x250 && y.sectionFitCount == 0x25c &&
+                  y.shipSizeSlotCount == 0xa44 && y.shipSizeRequiredSets == 0xa90 &&
+                  y.shipSizeRequiredSetCount == 0xa9c && y.shipSizeDbData == 0x58 && y.shipSizeDbCount == 0x64 &&
+                  y.setKey == 0x10 && y.setComponents == 0x100 && y.setComponentCount == 0x10c &&
+                  y.templatesSections == 0x18 && y.templatesSets == 0x30 && y.templatesComponentArrays[0] == 0x48 &&
+                  y.templatesComponentArrays[1] == 0x60 && y.templatesComponentArrays[2] == 0x78
+            : y.componentKey == shipdesignlibrary::kComponentKey && y.sectionKey == shipdesignlibrary::kSectionKey &&
+                  y.sectionSlots == shipdesignlibrary::kSectionSlots &&
+                  y.sectionFitCount == shipdesignlibrary::kSectionFitCount &&
+                  y.shipSizeSlots == shipdesignlibrary::kShipSizeSlots &&
+                  y.shipSizeRequiredSets == shipdesignlibrary::kShipSizeRequiredSets &&
+                  y.shipSizeDbData == shipdesignlibrary::kShipSizeDbData &&
+                  y.setKey == shipdesignlibrary::kSetKey && y.setComponents == shipdesignlibrary::kSetComponents &&
+                  y.templatesSections == 0 && y.templatesSets == shipdesignlibrary::kTemplatesSets &&
+                  y.templatesComponentArrays[2] == shipdesignlibrary::kTemplatesComponentArrays[2];
+    if (!layout) {
+        std::fprintf(stderr, "ship design layout differs from the checked one\n");
+        return 1;
+    }
     std::puts("ship design library locations found");
     return 0;
 }

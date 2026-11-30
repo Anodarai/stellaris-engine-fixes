@@ -1,4 +1,5 @@
 // Install the real UI/template hooks into relocated private copies. No game code runs.
+#define SEF_PROXY_WINMM
 #include "../src/dllmain.cpp"
 
 int main(int argc, char** argv) {
@@ -90,6 +91,9 @@ int main(int argc, char** argv) {
             printf("strings: %s\n", stringsError.c_str());
             return 2;
         }
+        shipdesignlibrary::Locations designProbe;
+        std::string designError;
+        const bool designLocated = shipdesignlibrary::Locate(image, designProbe, designError);
         InstallShipDesignLibrary(self, image);
         InstallUiCommandShortcuts(self, image);
         const bool valid =
@@ -99,8 +103,13 @@ int main(int argc, char** argv) {
             g_calcBuildLocations && g_reinforce.shipsQueueRef &&
             *g_starbaseDialogUi.dialogAcceptSlot == reinterpret_cast<uintptr_t>(&StarbaseDialogAcceptHook) &&
             *g_starbaseDialogUi.dialogDestroySlot == reinterpret_cast<uintptr_t>(&StarbaseDialogDestroyHook) &&
-            g_designLibOn && g_designLib.loadDesign && g_designLib.popupOk && g_designLib.templates &&
+            // The design library must install exactly where its own locator succeeds (not yet on 4.6.0).
+            (designLocated ? g_designLibOn && g_designLib.loadDesign && g_designLib.popupOk && g_designLib.templates
+                           : !g_designLibOn) &&
             (!otherUi || g_uiPostCommand);
+        if (!designLocated)
+            printf("ship design library not located on this build (%s); checked that it stays off\n",
+                   designError.c_str());
         printf("starbase installation with other UI %d: %s\n", otherUi, valid ? "PASS" : "FAIL");
         failures += !valid;
         g_starbaseTemplatesOn = false;

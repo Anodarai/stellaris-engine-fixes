@@ -145,11 +145,19 @@ inline bool Handler(C& c, const void* opaque) {
 }
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
     using namespace numericpatterns;
-    const char* patterns[] = {kFederationAccept,  kFederationPredict,  kFederationLawInit, kFederationLawAdd,
+    auto legacy = locate::FindInCode(image, kFederationAccept, 2);
+    auto current = locate::FindInCode(image, kFederationAccept460, 2);
+    if (legacy.size() + current.size() != 1) {
+        error = legacy.empty() && current.empty() ? "federation acceptance: not found"
+                                                  : "federation acceptance: ambiguous";
+        return false;
+    }
+    bool is460 = !current.empty();
+    const char* patterns[] = {is460 ? kFederationPredict460 : kFederationPredict, kFederationLawInit, kFederationLawAdd,
                               kFederationLawText, kFederationTypeInit, kFederationTypeAdd, kFederationTypeDecision};
-    uint8_t* p[8]{};
-    for (int i = 0; i < 8; ++i) {
-        p[i] = locate::FindOne(image, "federation sum consumer", patterns[i], error);
+    uint8_t* p[8] = {is460 ? current.front() : legacy.front()};
+    for (int i = 1; i < 8; ++i) {
+        p[i] = locate::FindOne(image, "federation sum consumer", patterns[i - 1], error);
         if (!p[i])
             return false;
     }

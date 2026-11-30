@@ -48,26 +48,32 @@ int main(int argc, char** argv) {
         uint8_t* to;
     };
     std::vector<Binding> bindings;
-    size_t sizes[] = {numericpatterns::kFederationVoteSize, numericpatterns::kVotesNeededSize,
-                      numericpatterns::kVoteSplitSize,      numericpatterns::kBorrowedVotesSize,
-                      numericpatterns::kVotesForSize,       numericpatterns::kVotesAgainstSize};
-    for (int i = 0; i < 6; ++i)
-        bindings.push_back({l.blocks[i].at, code + size_t(i) * 4096});
-    bindings.push_back({reinterpret_cast<uint8_t*>(l.scores.countryDb), code + 30000});
-    bindings.push_back({reinterpret_cast<uint8_t*>(l.scores.nullCountry), code + 30008});
-    bindings.push_back({reinterpret_cast<uint8_t*>(l.modifierTypes), code + 30016});
-    bindings.push_back({l.scores.blocks[4].at, code + 31000});
-    Jump(code + 31000, reinterpret_cast<void*>(&NoLoan));
-    bindings.push_back({reinterpret_cast<uint8_t*>(l.eligible), code + 31032});
-    Jump(code + 31032, reinterpret_cast<void*>(&Eligible));
-    l.scores.countryDb = reinterpret_cast<uint8_t**>(code + 30000);
-    l.scores.nullCountry = reinterpret_cast<uint8_t**>(code + 30008);
-    l.modifierTypes = reinterpret_cast<uint8_t**>(code + 30016);
+    using namespace numericpatterns;
+    const bool is460 = l.scores.borealis;
+    const size_t sizes[] = {is460 ? kFederationVote460Size : kFederationVoteSize, kVotesNeededSize,
+                            is460 ? kVoteSplit460Size : kVoteSplitSize, kBorrowedVotesSize,
+                            is460 ? kVotesFor460Size : kVotesForSize, is460 ? kVotesAgainst460Size : kVotesAgainstSize,
+                            kSingleShipModifier460Size, kBoundedBinaryToDecimal460Size};
+    uint8_t* sources[] = {l.blocks[0].at, l.blocks[1].at, l.blocks[2].at, l.blocks[3].at,
+                           l.blocks[4].at, l.blocks[5].at, l.singleModifier, l.conversion};
+    size_t functionCount = is460 ? std::size(sources) : 6;
+    for (size_t i = 0; i < functionCount; ++i)
+        bindings.push_back({sources[i], code + i * 4096});
+    bindings.push_back({reinterpret_cast<uint8_t*>(l.scores.countryDb), code + 34000});
+    bindings.push_back({reinterpret_cast<uint8_t*>(l.scores.nullCountry), code + 34008});
+    bindings.push_back({reinterpret_cast<uint8_t*>(l.modifierTypes), code + 34016});
+    bindings.push_back({l.scores.blocks[4].at, code + 35000});
+    Jump(code + 35000, reinterpret_cast<void*>(&NoLoan));
+    bindings.push_back({reinterpret_cast<uint8_t*>(l.eligible), code + 35032});
+    Jump(code + 35032, reinterpret_cast<void*>(&Eligible));
+    l.scores.countryDb = reinterpret_cast<uint8_t**>(code + 34000);
+    l.scores.nullCountry = reinterpret_cast<uint8_t**>(code + 34008);
+    l.modifierTypes = reinterpret_cast<uint8_t**>(code + 34016);
     l.scores.blocked = Blocked;
     l.eligible = Eligible;
-    for (int i = 0; i < 6; ++i) {
-        auto source = l.blocks[i].at;
-        auto target = code + size_t(i) * 4096;
+    for (size_t i = 0; i < functionCount; ++i) {
+        auto source = sources[i];
+        auto target = code + i * 4096;
         memcpy(target, source, sizes[i]);
         for (size_t off = 0; off + 4 <= sizes[i]; ++off)
             for (auto b : bindings)
@@ -76,8 +82,8 @@ int main(int argc, char** argv) {
                     Set(target, off, rel);
                 }
     }
-    std::array<std::array<uint8_t, 0x3200>, 4> countries{};
-    std::array<uint8_t, 0x3200> nullCountry{};
+    std::array<std::array<uint8_t, 0x3800>, 4> countries{};
+    std::array<uint8_t, 0x3800> nullCountry{};
     std::array<uint8_t, 0x40> db{};
     std::array<uint8_t, 72> entries{};
     std::array<uint8_t, 0x100> resolution{}, proposal{};
@@ -95,12 +101,12 @@ int main(int argc, char** argv) {
     *l.scores.nullCountry = nullCountry.data();
     *l.modifierTypes = types.data();
     Set(resolution.data(), 0x18, definition.data());
-    Set(definition.data(), 0x9d0, modifier.data());
-    Set(modifier.data(), 0x48, 0);
-    Set(resolution.data(), 0x38, ids.data());
-    Set(resolution.data(), 0x50, ids.data() + 2);
-    Set(resolution.data(), 0x44, 2);
-    Set(resolution.data(), 0x5c, 2);
+    Set(definition.data(), l.resolutionModifier, modifier.data());
+    Set(modifier.data(), l.modifierId, 0);
+    Set(resolution.data(), l.scores.voters, ids.data());
+    Set(resolution.data(), l.scores.voters + 0x18, ids.data() + 2);
+    Set(resolution.data(), l.scores.voterCount, 2);
+    Set(resolution.data(), l.scores.voterCount + 0x18, 2);
     Set(community.data(), 0x188, ids.data());
     Set(community.data(), 0x194, 4);
     Set(proposal.data(), 0x40, definition.data());
@@ -109,9 +115,9 @@ int main(int argc, char** argv) {
         ids[i] = uint32_t(0x03000000 + i);
         Set(entries.data(), 8 + size_t(i) * 16, countries[i].data());
         Set(countries[i].data(), 0x20, ids[i]);
-        Set(countries[i].data(), 0x31b0, &modifierId);
-        Set(countries[i].data(), 0x31bc, 1);
-        Set(countries[i].data(), 0x31d8, modifierValue[i]);
+        Set(countries[i].data(), l.modifierList, &modifierId);
+        Set(countries[i].data(), l.modifierList + 12, 1);
+        Set(countries[i].data(), l.modifierList + 0x28, modifierValue[i]);
     }
     using SideFn = int64_t*(__fastcall*)(uint8_t*, int64_t*);
     using SplitFn = int64_t*(__fastcall*)(int64_t*, uint8_t*, uint8_t*);
@@ -120,7 +126,7 @@ int main(int argc, char** argv) {
     std::mt19937_64 rng(91641);
     for (int n = 0; n < 12000; ++n) {
         for (int i = 0; i < 4; ++i) {
-            Set(countries[i].data(), 0x2f70, int64_t(rng() % 10000000000) - 3000000000);
+            Set(countries[i].data(), l.scores.finalWeight, int64_t(rng() % 10000000000) - 3000000000);
             countries[i][0x40] = uint8_t(rng() % 2);
             modifierValue[i][0] = int64_t(rng() % 300000) - 150000;
         }
@@ -137,7 +143,7 @@ int main(int argc, char** argv) {
         reinterpret_cast<SplitFn>(code + 2 * 4096)(split, community.data(), resolution.data());
         diplovotes::PublishSplit(diplovotes::Split(l, community.data(), resolution.data()), fixed);
         Check(memcmp(split, fixed, sizeof(split)) == 0, "native coupled vote split parity");
-        Set(definition.data(), 0x50, int(rng() % 2 ? 0x40ed : 0));
+        Set(definition.data(), l.proposalType, int(rng() % 2 ? l.excludeProposerType : 0));
         Set(proposal.data(), 0x24, ids[rng() % 4]);
         federationType[0x2be] = uint8_t(rng() % 2);
         reinterpret_cast<FedFn>(code)(countries[0].data(), &a, proposal.data(), federation.data());
@@ -156,9 +162,9 @@ int main(int argc, char** argv) {
     diplovotes::PublishSplit(huge, out);
     Check(out[2] == INT64_MAX && out[0] == INT64_MAX / 4 * 3 + 2 && out[1] == INT64_MAX / 4,
           "wide vote split retains three-to-one ratio");
-    Set(definition.data(), 0x50, 0);
+    Set(definition.data(), l.proposalType, 0);
     federationType[0x2be] = 0;
-    Set(countries[0].data(), 0x2f70, int64_t(9000000000000000000LL));
+    Set(countries[0].data(), l.scores.finalWeight, int64_t(9000000000000000000LL));
     Check(diplovotes::Federation(l, countries[0].data(), proposal.data(), federation.data()).Clamp() ==
               9000000000000000000LL,
           "federation weight no longer narrows to int32");
@@ -170,14 +176,14 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 4; ++i) {
         Set(votes.data(), size_t(i) * 16 + 8, ids[i]);
         Set(votes.data(), size_t(i) * 16 + 12, i == 3 ? 1 : 0);
-        Set(countries[i].data(), 0x2f70, int64_t(9000000000000000000LL));
+        Set(countries[i].data(), l.scores.finalWeight, int64_t(9000000000000000000LL));
     }
     numericpatch::Context decision{};
     decision.rbp = uint64_t(frame.data());
     int64_t required = 123;
-    Set(frame.data(), 0x14b8, ballot.data());
-    Set(frame.data(), 0x14c8, federation.data());
-    frame[0x14b0] = 1;
+    Set(frame.data(), 0x14b8 + l.decisionFrameShift, ballot.data());
+    Set(frame.data(), 0x14c8 + l.decisionFrameShift, federation.data());
+    frame[0x14b0 + l.decisionFrameShift] = 1;
     decision.rcx = uint64_t(&required);
     decision.r9 = 0;
     Check(diplovotes::Decision(decision, &l) && int64_t(decision.r12) > 0 && required == 0,

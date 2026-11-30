@@ -17,6 +17,7 @@ struct SaveLocations {
         nullptr; // CSaveGameTaskManager::StartSaveToPath(manager, const CString& path, bool, bool, bool) -> 0 when started (hooked)
     uint8_t* load = nullptr;        // CGameState::Load(state, CFile*, const CString& path) (hooked)
     uint8_t* newGame = nullptr;     // CGameState::OnNewGameStarted(state) (hooked)
+    size_t newGameStolen = 0;       // bytes of its prologue the hook moves (15, or 16 in 4.6.0)
     uint8_t* readingSave = nullptr; // &g_bIsReadingSaveFile, which Load sets
 };
 
@@ -31,7 +32,7 @@ constexpr size_t kEffectCommandSearch = 0x290; // it calls ReadAndExecuteEffect 
 
 constexpr char kReadAndExecuteEffect[] =
     "48 89 5C 24 08 48 89 54 24 10 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? "
-    "48 81 EC ?? ?? ?? ?? 4C 8B F1";
+    "48 81 EC ?? ?? ?? ?? 4C 8B ??"; // mov r14,rcx (4.5.x) or mov r15,rcx (4.6.0)
 
 // Inside it: +0 mov rcx,[rip+g_CurrentGameState]  +7 call CGameState::GetLocalObserved  +12 mov rsi,rax
 constexpr char kCallLocalObserved[] = "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B F0";
@@ -66,6 +67,14 @@ constexpr char kNewGameStarted[] =
     "48 81 EC ?? ?? ?? ?? 4C 8B F1 0F B6 1D ?? ?? ?? ?? 88 9D ?? ?? ?? ?? C6 05 ?? ?? ?? ?? 00 E8";
 
 constexpr size_t kNewGameStartedStolenBytes = 15;
+
+// 4.6.0: one spill and seven pushes (16 bytes taken), then
+//   +34 movzx edi,byte [g_AllowGetPlayer]  +48 mov byte [g_AllowGetPlayer],0  +55 call
+constexpr char kNewGameStarted460[] =
+    "48 89 5C 24 20 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? 48 81 EC ?? ?? ?? ?? 4C 8B F1 "
+    "0F B6 3D ?? ?? ?? ?? 40 88 BD ?? ?? ?? ?? C6 05 ?? ?? ?? ?? 00 E8";
+
+constexpr size_t kNewGameStarted460StolenBytes = 16;
 
 // The console's `effect` command, OnExecute_Effect, and the ReadAndExecuteEffect it calls; `gameState` is
 // TickLocations::gameState. Script storage runs stored text through it.
@@ -150,12 +159,25 @@ inline bool LocateSaves(const Image& img, SaveLocations& out, std::string& error
         error = "CGameState::Load: it doesn't save and set one flag";
         return false;
     }
-    out.newGame = FindOne(img, "CGameState::OnNewGameStarted", kNewGameStarted, error);
-    if (!out.newGame)
-        return false;
-    p = out.newGame;
-    const uint8_t* flag = RelTarget(p + 45, p + 49);
-    if (RelTarget(p + 57, p + 62) != flag) {
+    std::string ignored;
+    out.newGame = FindOne(img, "CGameState::OnNewGameStarted", kNewGameStarted, ignored);
+    const uint8_t* flag = nullptr;
+    const uint8_t* cleared = nullptr;
+    if (out.newGame) {
+        p = out.newGame;
+        out.newGameStolen = kNewGameStartedStolenBytes;
+        flag = RelTarget(p + 45, p + 49);
+        cleared = RelTarget(p + 57, p + 62);
+    } else {
+        out.newGame = FindOne(img, "CGameState::OnNewGameStarted", kNewGameStarted460, error);
+        if (!out.newGame)
+            return false;
+        p = out.newGame;
+        out.newGameStolen = kNewGameStarted460StolenBytes;
+        flag = RelTarget(p + 37, p + 41);
+        cleared = RelTarget(p + 50, p + 55);
+    }
+    if (cleared != flag) {
         error = "CGameState::OnNewGameStarted: it doesn't clear g_AllowGetPlayer";
         return false;
     }
@@ -271,7 +293,39 @@ struct VariableLocations {
     size_t entryValue = 0;   // SMapEntry: CFixedPoint value
     size_t effectName = 0;   // CSetVariableEffect, CClearVariableEffect: CString name, right after the CEffect base
     size_t triggerName = 0;  // CIsVariableSetTrigger: CString name, right after the CTrigger base
+
+    // 4.6.0 keys variables by an interned 16-bit flag id instead of the name. When `interned`, `access`
+    // and `get` take (scope, id), `set` takes (variables, id, value), and these are used:
+    bool interned = false;
+    uint8_t* createFlag = nullptr; // (uint16* out, const CString& name) -> out; 0xFFFF for an empty name
+    uint8_t* findFlag = nullptr;   // (uint16* out, const SStringView*) -> out; 0xFFFF when never interned
+    uint8_t* has = nullptr;        // (const CVariables*, uint16 id) -> bool
+    uint8_t* value = nullptr;      // (const CVariables*, int64* out, uint16 id) -> out (0 when unset)
 };
+
+// 4.6.0 set_variable's ExecuteActual, after building the scope context:
+//   +4 cmp [rsi+dynamicName],0  +44 call CreateDynamicFlag  +59 movzx ebx,word [rsi+nameId]
+//   +80 call the scope's variables(scope, id)
+constexpr char kSetVariableEffect460[] =
+    "4C 8D 66 28 48 83 BE ?? ?? 00 00 00 74 ?? 4C 89 64 24 20 4C 8D 8E ?? ?? 00 00 4C 8D 86 ?? ?? 00 00 "
+    "48 8B D0 48 8D 8C 24 ?? ?? ?? ?? E8 ?? ?? ?? ?? 0F B7 9C 24 ?? ?? ?? ?? EB 07 0F B7 9E ?? ?? 00 00 "
+    "48 8B CF E8 ?? ?? ?? ?? 0F B7 D3 48 8B CD E8 ?? ?? ?? ?? 4C 8B E8 48 85 C0 0F 84";
+// Its end: mov r8,rdi (the value); movzx edx,bx; mov rcx,r13 (the variables); call CVariables::SetVariable.
+constexpr char kSetVariableCall460[] = "4C 8B C7 0F B7 D3 49 8B CD E8";
+
+// 4.6.0 check_variable's ActualEvaluate: +49 call GetDynamicFlag  +64 movzx ebx,word [rsi+nameId]
+//   +85 call the scope's variables (const)  +139 call the value lookup(variables, &out, id)
+constexpr char kCheckVariableTrigger460[] =
+    "48 83 BE ?? ?? 00 00 00 74 ?? 48 8D 56 ?? 4C 8D 8E ?? ?? 00 00 4C 8D 86 ?? ?? 00 00 C6 44 24 28 01 "
+    "48 89 54 24 20 48 8B D0 48 8D 8C 24 ?? ?? ?? ?? E8 ?? ?? ?? ?? 0F B7 9C 24 ?? ?? ?? ?? EB 07 "
+    "0F B7 9E ?? ?? 00 00 48 8B CF E8 ?? ?? ?? ?? 0F B7 D3 48 8B CD E8 ?? ?? ?? ?? 4C 8B F0 48 85 C0 74 ?? "
+    "48 8D 8E ?? ?? ?? ?? 4C 8B C5 48 8D 94 24 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B F8 44 0F B7 C3 "
+    "48 8D 94 24 ?? ?? ?? ?? 49 8B CE E8";
+// A trigger that asks whether the variable is set: the const variables call, then has(variables, id).
+constexpr char kVariableHasCall460[] = "E8 ?? ?? ?? ?? 48 85 C0 74 ?? 0F B7 D3 48 8B C8 E8";
+// Inside CreateDynamicFlag and GetDynamicFlag: the call that interns, or looks up, the built name.
+constexpr char kCreateFlagCall460[] = "74 ?? 48 8D 54 24 ?? 48 8D 8C 24 ?? ?? ?? ?? E8";
+constexpr char kFindFlagCall460[] = "66 0F 7F 44 24 ?? 48 8D 54 24 ?? 48 8D 8C 24 ?? ?? ?? ?? E8";
 
 // CSetVariableEffect::ExecuteActual: the value, then
 //   +46 lea rdx,[rdi+name]  +56 call AccessVariablePointer  +69 lea rdx,[rdi+name]  +79 call CVariables::SetVariable
@@ -301,7 +355,68 @@ constexpr char kCheckVariableTrigger[] =
     "48 8D 54 24 50 4C 8D 73 ?? E8 ?? ?? ?? ?? 48 8D 4D ?? 4C 8B C6 48 8D 54 24 40 48 8B D8 E8 ?? ?? ?? ?? "
     "48 8B 4C 24 40 80 79 ?? FF 75 04 33 C9 EB 04 48 8B 49 ??";
 
+inline bool LocateVariables460(const Image& img, VariableLocations& out, std::string& error) {
+    auto inside = [&](const uint8_t* begin, size_t size, const char* what, const char* pattern) -> uint8_t* {
+        auto hits = FindAll(const_cast<uint8_t*>(begin), const_cast<uint8_t*>(begin) + size, Parse(pattern), 2);
+        if (hits.size() != 1)
+            error = std::string(what) + (hits.empty() ? ": not found" : ": more than one match");
+        return hits.size() == 1 ? hits[0] : nullptr;
+    };
+    uint8_t* set = FindOne(img, "set_variable (4.6.0)", kSetVariableEffect460, error);
+    if (!set)
+        return false;
+    uint8_t* check = FindOne(img, "check_variable (4.6.0)", kCheckVariableTrigger460, error);
+    if (!check)
+        return false;
+    out.interned = true;
+    out.effectName = static_cast<size_t>(Disp32(set + 62));
+    out.triggerName = static_cast<size_t>(Disp32(check + 67));
+    out.access = RelTarget(set + 81, set + 85);
+    out.get = RelTarget(check + 86, check + 90);
+    out.value = RelTarget(check + 140, check + 144);
+    uint8_t* setCall = inside(set, 0x100, "set_variable's SetVariable call (4.6.0)", kSetVariableCall460);
+    if (!setCall)
+        return false;
+    out.set = RelTarget(setCall + 10, setCall + 14);
+    uint8_t* createDynamic = RelTarget(set + 45, set + 49);
+    uint8_t* getDynamic = RelTarget(check + 50, check + 54);
+    uint8_t* create = inside(createDynamic, 0x80, "CreateDynamicFlag's intern call", kCreateFlagCall460);
+    uint8_t* find = create ? inside(getDynamic, 0x100, "GetDynamicFlag's lookup call", kFindFlagCall460) : nullptr;
+    if (!find)
+        return false;
+    out.createFlag = RelTarget(create + 16, create + 20);
+    out.findFlag = RelTarget(find + 20, find + 24);
+    // The has() call follows the same const variables call as check_variable's.
+    for (const auto& section : img.code) {
+        for (uint8_t* hit : FindAll(section.begin, section.end, Parse(kVariableHasCall460), 64)) {
+            if (RelTarget(hit + 1, hit + 5) != out.get)
+                continue;
+            uint8_t* has = RelTarget(hit + 17, hit + 21);
+            if (out.has && out.has != has) {
+                error = "variable has(): two different targets after the const variables call";
+                return false;
+            }
+            out.has = has;
+        }
+    }
+    if (!out.has) {
+        error = "variable has(): not found";
+        return false;
+    }
+    if (out.effectName == 0 || out.effectName > 0x400 || out.triggerName == 0 || out.triggerName > 0x800 ||
+        out.access == out.get || out.createFlag == out.findFlag) {
+        error = "4.6.0 variables: unexpected offsets or targets";
+        return false;
+    }
+    return true;
+}
+
 inline bool LocateVariables(const Image& img, VariableLocations& out, std::string& error) {
+    {
+        std::string ignored;
+        if (!FindOne(img, "CSetVariableEffect::ExecuteActual", kSetVariableEffect, ignored))
+            return LocateVariables460(img, out, error);
+    }
     const uint8_t* p = FindOne(img, "CSetVariableEffect::ExecuteActual", kSetVariableEffect, error);
     if (!p)
         return false;

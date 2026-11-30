@@ -1,4 +1,4 @@
-// Loads the WinMM proxy in a non-Stellaris process and checks a forwarded export.
+// Loads both proxy builds in a non-Stellaris process and calls a forwarded export of each.
 // Expect: the DLLs load, do nothing (host is not stellaris.exe), and forwarding works.
 #include <windows.h>
 
@@ -48,7 +48,8 @@ static bool CheckGameImports(const char* path) {
     bool ok = true;
     auto descriptor = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + imports);
     for (; descriptor->Name; ++descriptor) {
-        if (lstrcmpiA(reinterpret_cast<const char*>(base + descriptor->Name), "winmm.dll") != 0) continue;
+        if (lstrcmpiA(reinterpret_cast<const char*>(base + descriptor->Name), "winmm.dll") != 0)
+            continue;
         DWORD lookup = descriptor->OriginalFirstThunk ? descriptor->OriginalFirstThunk : descriptor->FirstThunk;
         auto thunk = reinterpret_cast<const IMAGE_THUNK_DATA64*>(base + lookup);
         for (; thunk->u1.AddressOfData; ++thunk) {
@@ -56,11 +57,13 @@ static bool CheckGameImports(const char* path) {
             ULONGLONG entry = thunk->u1.AddressOfData;
             if (IMAGE_SNAP_BY_ORDINAL64(entry)) {
                 WORD ordinal = static_cast<WORD>(IMAGE_ORDINAL64(entry));
-                if (GetProcAddress(proxy, MAKEINTRESOURCEA(ordinal))) continue;
+                if (GetProcAddress(proxy, MAKEINTRESOURCEA(ordinal)))
+                    continue;
                 printf("FAIL: WinMM ordinal %u does not resolve through the proxy\n", unsigned(ordinal));
             } else {
                 auto name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + entry)->Name;
-                if (GetProcAddress(proxy, name)) continue;
+                if (GetProcAddress(proxy, name))
+                    continue;
                 printf("FAIL: WinMM import %s does not resolve through the proxy\n", name);
             }
             ok = false;
@@ -75,12 +78,18 @@ static bool CheckGameImports(const char* path) {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 2) return CheckGameImports(argv[1]) ? 0 : 1;
+    if (argc == 2)
+        return CheckGameImports(argv[1]) ? 0 : 1;
     if (argc != 1) {
         puts("usage: proxy_test [<stellaris.exe>]");
         return 2;
     }
-    bool ok = Check(L"build\\winmm\\winmm.dll", "timeGetTime", [](FARPROC fn) {
+    bool ok = Check(L"build\\version\\version.dll", "GetFileVersionInfoSizeW", [](FARPROC fn) {
+        DWORD handle = 0;
+        auto size = reinterpret_cast<DWORD(WINAPI*)(LPCWSTR, LPDWORD)>(fn);
+        return size(L"C:\\Windows\\System32\\kernel32.dll", &handle) > 0;
+    });
+    ok &= Check(L"build\\winmm\\winmm.dll", "timeGetTime", [](FARPROC fn) {
         auto now = reinterpret_cast<DWORD(WINAPI*)()>(fn);
         return now() > 0;
     });

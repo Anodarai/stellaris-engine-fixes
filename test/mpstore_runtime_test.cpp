@@ -1,5 +1,6 @@
 // Exercise the real DLL callbacks with fake game objects and an ordered command queue.
 // No Stellaris code runs and no sefdata files are read or written.
+#define SEF_PROXY_WINMM
 #include "../src/dllmain.cpp"
 #include <new>
 

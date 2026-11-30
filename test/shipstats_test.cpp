@@ -64,6 +64,9 @@ int main(int argc, char** argv) {
     bindCall(l.special, &Special);
     bindCall(l.territory, &Territory);
     bindings.push_back({l.combined, code + 16384});
+    bool is460 = l.single != nullptr;
+    if (is460)
+        bindings.push_back({l.single, code + 17408});
     auto bindCell = [&](const void* from, size_t offset) {
         bindings.push_back({reinterpret_cast<uint8_t*>(const_cast<void*>(from)), code + offset});
     };
@@ -82,11 +85,14 @@ int main(int argc, char** argv) {
         l.growth[i] = reinterpret_cast<int64_t*>(code + 20800 + i * 8);
         Set(code, 20800 + i * 8, int64_t(i + 1) * 1000000);
     }
-    uint8_t* functions[] = {l.functions[0], l.functions[1], l.functions[2], l.combined};
-    size_t sizes[] = {numericpatterns::kShipMaxHullSize, numericpatterns::kShipMaxArmorSize,
-                      numericpatterns::kShipMaxShieldSize, numericpatterns::kCombinedShipModifierSize};
-    for (size_t i = 0; i < 4; ++i) {
-        auto target = i == 3 ? code + 16384 : code + i * 4096;
+    using namespace numericpatterns;
+    uint8_t* functions[] = {l.functions[0], l.functions[1], l.functions[2], l.combined, l.single};
+    size_t sizes[] = {is460 ? kShipMaxHull460Size : kShipMaxHullSize, is460 ? kShipMaxArmor460Size : kShipMaxArmorSize,
+                      is460 ? kShipMaxShield460Size : kShipMaxShieldSize, kCombinedShipModifierSize,
+                      kSingleShipModifier460Size};
+    size_t destinations[] = {0, 4096, 8192, 16384, 17408};
+    for (size_t i = 0; i < (is460 ? 5u : 4u); ++i) {
+        auto target = code + destinations[i];
         auto original = functions[i];
         memcpy(target, original, sizes[i]);
         for (size_t off = 0; off + 4 <= sizes[i]; ++off)
@@ -100,8 +106,16 @@ int main(int argc, char** argv) {
     Set(design.data(), 0x580, size.data());
     void* vt[5] = {nullptr, nullptr, nullptr, nullptr, reinterpret_cast<void*>(&Valid)};
     Set(fleet.data(), 0x18, vt);
-    std::vector<int> ids = {0x1e,  0x1f,  0x2e,  0x2f,  0x24,  0x25,  0x1ca, 0x1cb, 0x1c8, 0x1c9, 0x1c6, 0x1c7,
-                            0x1ed, 0x1ee, 0x1ef, 0x1f0, 0x1f1, 0x1f2, 0x1f3, 0x201, 0x202, 0x203, 0x1ff, 0x200};
+    const auto& layout = is460 ? shipstats::kBorealisStats : shipstats::kLegacyStats;
+    std::vector<int> ids;
+    for (const auto* group : {layout.flat, layout.territory, layout.bio})
+        for (int kind = 0; kind < 3; ++kind) {
+            ids.push_back(group[kind]);
+            ids.push_back(group[kind] + 1);
+        }
+    for (int tier = 0; tier < 5; ++tier)
+        ids.push_back(layout.hullTier + tier);
+    ids.push_back(layout.bio[1] + 2);
     size_t initial = ids.size();
     for (size_t i = 0; i < initial; ++i)
         ids.push_back(ids[i] + 1024);
@@ -125,8 +139,8 @@ int main(int argc, char** argv) {
         for (size_t offset : {size_t(0x10), size_t(0x130), size_t(0x70)})
             Set(design.data(), offset, int64_t(rng() % 1000000000) - 10000000);
         design[0x468] = rng() % 15;
-        Set(size.data(), 0xc8, uint32_t(rng() % 2) * 0x4000);
-        Set(size.data(), 0x670, int64_t(rng() % 6000000));
+        Set(size.data(), layout.bioFlags, uint32_t(rng() % 2) * 0x4000);
+        Set(size.data(), layout.growth, int64_t(rng() % 6000000));
         fleet[0x78] = rng() % 2;
         Set(fleet.data(), 0x100, uint32_t(rng() % 4));
         for (int kind = 0; kind < 3; ++kind) {
@@ -144,29 +158,29 @@ int main(int argc, char** argv) {
     }
     std::fill(values.begin(), values.end(), 0);
     std::fill(types.begin(), types.end(), uint8_t(0));
-    Set(size.data(), 0xc8, uint32_t(0));
+    Set(size.data(), layout.bioFlags, uint32_t(0));
     fleet[0x78] = 1;
     Set(fleet.data(), 0x100, uint32_t(0));
     design[0x468] = 0;
     Set(design.data(), 0x10, int64_t(0));
-    set(0x1e, INT64_MAX);
-    set(0x1e + 1024, INT64_MAX);
-    set(0x1ca, -INT64_MAX);
+    set(layout.flat[0], INT64_MAX);
+    set(layout.flat[0] + 1024, INT64_MAX);
+    set(layout.territory[0], -INT64_MAX);
     Check(shipstats::Maximum(l, 0, design.data(), modifiers.data(), fleet.data()).Clamp() == INT64_MAX,
           "combined modifier overflow cancels before destination");
     std::fill(values.begin(), values.end(), 0);
     Set(design.data(), 0x10, int64_t(100000));
-    set(0x1f, INT64_MAX);
-    set(0x1f + 1024, INT64_MAX);
+    set(layout.flat[0] + 1, INT64_MAX);
+    set(layout.flat[0] + 1025, INT64_MAX);
     set(600, -INT64_MAX);
-    set(0x1cb, -INT64_MAX);
+    set(layout.territory[0] + 1, -INT64_MAX);
     Check(shipstats::Maximum(l, 0, design.data(), modifiers.data(), fleet.data()).Clamp() == 100000,
           "wide multiplier cancellation precedes nonnegative clamp");
     std::fill(values.begin(), values.end(), 0);
-    Set(size.data(), 0xc8, uint32_t(0x4000));
-    Set(size.data(), 0x670, INT64_MAX);
-    set(0x203, INT64_MAX);
-    set(0x2f, -100000);
+    Set(size.data(), layout.bioFlags, uint32_t(0x4000));
+    Set(size.data(), layout.growth, INT64_MAX);
+    set(layout.bio[1] + 2, INT64_MAX);
+    set(layout.flat[1] + 1, -100000);
     Check(shipstats::Maximum(l, 1, design.data(), modifiers.data(), fleet.data()).Zero(),
           "zero multiplier cancels enormous bioship armor");
     printf("ship maximum stats: 30000 complete native fixtures, helper counts and exact cancellation; %d failures\n",

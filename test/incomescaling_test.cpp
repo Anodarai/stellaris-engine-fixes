@@ -5,6 +5,7 @@
 #include <fstream>
 #include "../src/numeric/economy/incomeoverflow.h"
 namespace {
+static_assert(numericpatterns::kIncomeScalingSize == numericpatterns::kIncomeScaling460Size);
 int failures = 0, listAllocations = 0, listFrees = 0;
 void Check(bool ok, const char* label) {
     if (!ok && ++failures <= 20)
@@ -102,6 +103,9 @@ void Native(const char* path) {
         Check(false, "locate");
         return;
     }
+    bool is460 = locate::MatchAt(l.calculate, locate::Parse(numericpatterns::kIncomeScaling460));
+    Check(l.baseData == (is460 ? 0x88 : 0x50) && l.baseCount == (is460 ? 0x94 : 0x5c),
+          "base table fields agree with the reviewed engine layout");
     auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16384, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
     if (!code) {
         Check(false, "allocate code");

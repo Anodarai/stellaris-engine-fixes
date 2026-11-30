@@ -132,7 +132,9 @@ possible game states.
 
 Building requires Windows and Visual Studio 2022 or later, or the Visual Studio Build Tools,
 with the C++ x64 tools installed. `build.bat` locates the toolchain through `vswhere`, builds the
-DLL and native test programs, and copies the INI beside the output DLL. The normal build
+DLL, the updater (`sef-updater.exe`, with the .NET Framework C# compiler that ships with Windows)
+and the native test programs, and copies the INI beside the output DLL. It also builds the same
+code as `build\version\version.dll`, which only the tests load. The normal build
 command and output location are also covered in the [README](../README.md#building).
 
 Use Python 3.10 or later to run the validation suite from the repository root:
@@ -186,12 +188,15 @@ workflow replaces live gameplay testing, and multiplayer has not been tested at 
 | Path | Purpose |
 |---|---|
 | `src/dllmain.cpp` | DLL initialization, feature installation and shared hook helpers. |
-| `src/core/` | Pattern scanning, logging, shared game types and proxy exports. |
+| `src/core/` | Pattern scanning, logging, shared game types, proxy exports, the release version and the supported game builds (`supported_game_builds.inc`, SHA-256 per build). |
+| `src/galaxy/` | Optional fixes for systems spawned during play: hyperlane choice and distances. |
 | `src/interface/` | Shortcuts, view navigation, starbase templates and the ship design library. |
-| `src/performance/` | Memory allocation, outliner sorting, loading and simulation shortcuts, frame pacing and benchmarking. |
+| `src/performance/` | Memory allocation, outliner sorting, loading and simulation shortcuts, frame pacing, headless mode and benchmarking. |
 | `src/ai/`, `src/numeric/` | Optional AI and overflow fixes. |
 | `src/storage/` | Script stores, experimental multiplayer synchronization and the settings checksum. |
 | `mods/` | Included game mods, described in the [README](../README.md#included-mods). |
+| `updater/` | `sef-updater.exe`: the startup update check, install after exit and INI merge. |
+| `package-release.ps1` | Builds the release, runs the updater's self-test and writes the ZIP and the game-hash list that the updater requires. |
 | `test/` | Native unit tests and executable-specific harnesses. |
 | `tools/validate_builds.py` | The local validation runner. |
 | `third_party/mimalloc/` | The bundled mimalloc library and its MIT license. |

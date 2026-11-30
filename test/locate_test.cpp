@@ -17,6 +17,7 @@
 #include "../src/performance/outliner_patterns.h"
 #include "../src/performance/speed_patterns.h"
 #include "../src/performance/tick_patterns.h"
+#include "../src/performance/headless_patterns.h"
 #include "../src/storage/storage_patterns.h"
 
 static bool TestNavigationPlacement() {
@@ -216,7 +217,10 @@ int main(int argc, char** argv) {
         ++failures;
     } else {
         expect("Diplomacy close binding", rva(contactsReturn.closeCallbackLoad), 0x116e0b5);
-        if (contactsReturn.fromContacts != 0x1da9 || contactsReturn.contactsView != 0xd80) {
+        // 4.5.x: +0x1da9/+0xd80; 4.6.0: +0x1f99/+0xe28.
+        bool layout45 = contactsReturn.fromContacts == 0x1da9 && contactsReturn.contactsView == 0xd80;
+        bool layout46 = contactsReturn.fromContacts == 0x1f99 && contactsReturn.contactsView == 0xe28;
+        if (!(layout45 || (!expectKnown && layout46))) {
             printf("FAIL Contacts return layout\n");
             ++failures;
         }
@@ -238,9 +242,14 @@ int main(int argc, char** argv) {
         expect("Diplomacy::Show", rva(navigation.showDiplomacy), 0x11719b0);
         const std::vector<uint32_t> ids{4, 8, 2};
         using uinavigation::Adjacent;
-        if (navigation.selectionCount != 0xa8c || navigation.fleetClass != 0x1280 || navigation.megaTarget != 0x4b0 ||
-            navigation.megaTriggerCount != 0x23fc || navigation.contactsView != 0xd80 || navigation.countryId != 0x20 ||
-            navigation.diplomacyTarget != 0x698 || Adjacent(ids, 2, true) != 4 || Adjacent(ids, 4, false) != 2 ||
+        // 4.5.x: selection +0xa8c, trigger count +0x23fc, Contacts view +0xd80; 4.6.0: +0xb1c, +0x28d4, +0xe28.
+        bool layout45 = navigation.selectionCount == 0xa8c && navigation.megaTriggerCount == 0x23fc &&
+                        navigation.contactsView == 0xd80;
+        bool layout46 = !expectKnown && navigation.selectionCount == 0xb1c && navigation.megaTriggerCount == 0x28d4 &&
+                        navigation.contactsView == 0xe28;
+        if (!(layout45 || layout46) || navigation.fleetClass != 0x1280 || navigation.megaTarget != 0x4b0 ||
+            navigation.countryId != 0x20 || navigation.diplomacyTarget != 0x698 || Adjacent(ids, 2, true) != 4 ||
+            Adjacent(ids, 4, false) != 2 ||
             Adjacent(ids, 8, true) != 2 || Adjacent(ids, 10, false) != 2 || Adjacent({}, 8, true) != UINT32_MAX) {
             printf("FAIL view navigation layout or adjacent selection\n");
             ++failures;
@@ -313,6 +322,37 @@ int main(int argc, char** argv) {
     }
     expect("SetGameSpeed", rva(controls.setSpeed), 0x934c50);
     expect("SetPaused", rva(controls.setPaused), 0x935340);
+    locate::BenchReload reload;
+    // 4.6.0 loads a save through a request passed to the idler instead of a pending path on it;
+    // sef_bench's multi-run reload is not ported there and must say so. The checks below do not depend on it.
+    if (!locate::LocateBenchReload(img, reload, error)) {
+        if (locate::IsLoadRequestBuild(img)) {
+            printf("SKIP benchmark reload: %s\n", error.c_str());
+        } else {
+            printf("FAIL benchmark reload: %s\n", error.c_str());
+            ++failures;
+        }
+    } else {
+        expect("pending local save", reload.path, 0xe98);
+    }
+    if (!locate::LocateGamestateDump(img, error)) {
+        printf("FAIL gamestate dump: %s\n", error.c_str());
+        return 1;
+    }
+    locate::HeadlessLocations headless;
+    if (!locate::LocateHeadless(img, headless, error)) {
+        printf("FAIL headless: %s\n", error.c_str());
+        return 1;
+    }
+    uint8_t* usableThreads = locate::LocateNumUsableThreads(img, error);
+    if (!usableThreads) {
+        printf("FAIL headless worker count: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the headless renderer, frame cap and worker count\n");
+    expect("CInGameIdler::RenderInternal", rva(headless.renderInternal), 0x92b970);
+    expect("g_vMaxFPS", rva(headless.maxFps), 0x3114e8c);
+    expect("GetNumUsableThreads", rva(usableThreads), 0x1b46e20);
     expect("g_bFrameSmoothing", rva(bench.frameSmoothing), 0x2807830);
     expect("NUM_COMMANDS_PER_TURN", rva(bench.commandsPerTurn), 0x31157d8);
     expect("g_nTicksPerTurn", rva(bench.ticksPerTurn), 0x2807834);
@@ -453,6 +493,7 @@ int main(int argc, char** argv) {
         {"the idle colony ship count", locate::LocateColonizerIdle},
         {"the construction ship's range", locate::LocateStationRange},
         {"the survey blacklist's clear", locate::LocateSurveyBlacklist},
+        {"the unassigned fleet walk", locate::LocateFleetWalk},
     };
     for (auto& part : aiParts) {
         if (!part.locate(img, ai, error)) {
@@ -524,6 +565,9 @@ int main(int argc, char** argv) {
     expect("station penalty load", rva(ai.penaltyLoadStation), 0xbbf728);
     expect("station penalty", rva(ai.stationPenalty), 0x3151db8);
     expect("survey blacklist jump", rva(ai.blacklistJump), 0xbb58b9);
+    expect("fleet walk ship count exit", rva(ai.fleetWalkExits[0]), 0xc0ed80);
+    expect("fleet walk system exit", rva(ai.fleetWalkExits[1]), 0xc0ede5);
+    expect("fleet walk continue", rva(ai.fleetWalkContinue), 0xc0ef72);
     expect("minister strategy", ai.ministerStrategy, 0x88);
     expect("plan array", ai.planArray, 0x30);
     expect("plan Clear call", rva(ai.planClearCall), 0xbc3cc6);

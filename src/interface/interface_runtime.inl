@@ -21,6 +21,16 @@ struct TradeTextCallback {
 };
 static_assert(sizeof(TradeTextCallback) == 40 && offsetof(TradeTextCallback, storage) == 8);
 
+// 4.6.0: an MSVC std::function<void(const CString&)>: 0x38 bytes of storage, then the impl pointer.
+// The dialog clones the impl with _Copy (slot 0), calls _Do_call (slot 2) and destroys it with
+// _Delete_this (slot 4). One static impl serves every dialog: its copy returns itself and its
+// delete does nothing.
+struct TradeStdCallback {
+    uint64_t storage[7]{};
+    const void* impl = nullptr;
+};
+static_assert(sizeof(TradeStdCallback) == 0x40 && offsetof(TradeStdCallback, impl) == 0x38);
+
 uishortcuts::TradeLocations g_tradeUi;
 uishortcuts::TradeControlLocations g_tradeControls;
 uishortcuts::MarketAmountBackgroundLocations g_marketAmountBackground;
@@ -108,6 +118,66 @@ void SetMarketTradeAmount(uint8_t* view, const MarketTradeContext& expected, int
     }
 }
 
+void AcceptTradeAmount(void*, const game::String* text);
+
+struct TradeStdImpl {
+    const void* const* vtable;
+};
+void* TradeStdCopy(TradeStdImpl* self, void*) { return self; }
+void TradeStdCall(TradeStdImpl*, const game::String* text) { AcceptTradeAmount(nullptr, text); }
+const void* TradeStdTargetType(const TradeStdImpl*) { return nullptr; }
+void TradeStdDelete(TradeStdImpl*, bool) {}
+const void* TradeStdGet(const TradeStdImpl*) { return nullptr; }
+const void* const g_tradeStdVtable[] = {
+    reinterpret_cast<const void*>(&TradeStdCopy),       // _Copy
+    reinterpret_cast<const void*>(&TradeStdCopy),       // _Move
+    reinterpret_cast<const void*>(&TradeStdCall),       // _Do_call
+    reinterpret_cast<const void*>(&TradeStdTargetType), // _Target_type
+    reinterpret_cast<const void*>(&TradeStdDelete),     // _Delete_this
+    reinterpret_cast<const void*>(&TradeStdGet),        // _Get
+};
+TradeStdImpl g_tradeStdImpl{g_tradeStdVtable};
+
+// The other features' text dialogs (starbase template names and codes, ship design names) share the
+// native CTextInputDialog. One static TextDialogTarget per accept function serves both builds: 4.5's
+// Boost function points at `boost` (tagged), 4.6.0's std::function at `impl`, whose copy returns
+// itself and whose delete does nothing, as for the trade dialog. Passing 4.5's callback to 4.6.0's
+// dialog leaves its function empty: OK then throws bad_function_call and the game crashes.
+using TextDialogAccept = void (*)(void*, const game::String*);
+struct TextDialogImpl {
+    const void* const* vtable;
+    TextDialogAccept accept;
+};
+void* TextDialogCopy(TextDialogImpl* self, void*) { return self; }
+void TextDialogCall(TextDialogImpl* self, const game::String* text) { self->accept(nullptr, text); }
+const void* const g_textDialogStdVtable[] = {
+    reinterpret_cast<const void*>(&TextDialogCopy),     // _Copy
+    reinterpret_cast<const void*>(&TextDialogCopy),     // _Move
+    reinterpret_cast<const void*>(&TextDialogCall),     // _Do_call
+    reinterpret_cast<const void*>(&TradeStdTargetType), // _Target_type
+    reinterpret_cast<const void*>(&TradeStdDelete),     // _Delete_this
+    reinterpret_cast<const void*>(&TradeStdGet),        // _Get
+};
+struct TextDialogTarget {
+    struct {
+        uintptr_t manager;
+        TextDialogAccept invoke;
+    } boost;
+    TextDialogImpl impl;
+    explicit TextDialogTarget(TextDialogAccept accept) : boost{0, accept}, impl{g_textDialogStdVtable, accept} {}
+};
+// The dialog constructor's callback argument for this build. `scratch` must outlive the call.
+struct TextDialogScratch {
+    TradeTextCallback boost;
+    TradeStdCallback std;
+};
+const void* TextDialogArg(const TextDialogTarget& target, bool stdFunction, TextDialogScratch& scratch) {
+    scratch.boost = {reinterpret_cast<uintptr_t>(&target.boost) | 1};
+    scratch.std = {};
+    scratch.std.impl = &target.impl;
+    return stdFunction ? static_cast<const void*>(&scratch.std) : &scratch.boost;
+}
+
 void AcceptTradeAmount(void*, const game::String* text) {
     if (!g_tradeEdit.row)
         return;
@@ -188,7 +258,7 @@ bool OpenTradeAmountDialog(void* row, TradeAmountKind kind, const MarketTradeCon
     if (!idler)
         return false;
     using Allocate = void* (*)(size_t);
-    using Construct = uint8_t* (*)(void*, const game::String*, const game::String*, const TradeTextCallback*);
+    using Construct = uint8_t* (*)(void*, const game::String*, const game::String*, const void*);
     using AddUpdateable = int (*)(void*, void*);
     static const struct {
         uintptr_t manager;
@@ -198,8 +268,11 @@ bool OpenTradeAmountDialog(void* row, TradeAmountKind kind, const MarketTradeCon
     auto title = game::Borrow(kind == TradeAmountKind::LumpSum ? "Trade amount" : "Monthly trade amount");
     auto initialText = game::Borrow("");
     TradeTextCallback callback{reinterpret_cast<uintptr_t>(&callbackVtable) | 1};
+    TradeStdCallback stdCallback;
+    stdCallback.impl = &g_tradeStdImpl;
+    const void* callbackArg = g_tradeUi.stdFunction ? static_cast<const void*>(&stdCallback) : &callback;
     auto* storage = reinterpret_cast<Allocate>(g_tradeUi.allocate)(g_tradeUi.dialogSize);
-    auto* dialog = reinterpret_cast<Construct>(g_tradeUi.dialogConstructor)(storage, &title, &initialText, &callback);
+    auto* dialog = reinterpret_cast<Construct>(g_tradeUi.dialogConstructor)(storage, &title, &initialText, callbackArg);
     g_tradeEdit = {dialog, row, kind, market};
     reinterpret_cast<AddUpdateable>(g_tradeUi.addUpdateable)(idler, dialog);
     if (g_tradeEdit.dialog != dialog)

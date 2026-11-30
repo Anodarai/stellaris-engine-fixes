@@ -92,6 +92,10 @@ int main(int argc, char** argv) {
         puts(error.c_str());
         return 1;
     }
+    using namespace numericpatterns;
+    const bool is460 = l.stats.single != nullptr;
+    const auto& damageIds = shipdamage::Ids(l);
+    auto bioFlags = is460 ? shipstats::kBorealisStats.bioFlags : shipstats::kLegacyStats.bioFlags;
     auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 131072, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
     if (!code)
         return 2;
@@ -143,17 +147,24 @@ int main(int argc, char** argv) {
                             l.components.functions[0],
                             l.components.functions[1],
                             l.components.modifier,
-                            l.components.mean};
-    const size_t sizes[] = {numericpatterns::kShipAverageDamageSize, numericpatterns::kComponentAdjustmentsSize,
-                            numericpatterns::kDamagePenaltySize,     numericpatterns::kCombinedShipModifierSize,
-                            numericpatterns::kWeaponDamageSize,      numericpatterns::kStrikeCraftDamageSize,
-                            numericpatterns::kComponentModifierSize, numericpatterns::kComponentRangeMeanSize};
-    for (int i = 0; i < 8; ++i)
+                            l.components.mean,
+                            l.stats.single};
+    const size_t sizes[] = {is460 ? kShipAverageDamage460Size : kShipAverageDamageSize,
+                            is460 ? kComponentAdjustments460Size : kComponentAdjustmentsSize,
+                            is460 ? kDamagePenalty460Size : kDamagePenaltySize,
+                            kCombinedShipModifierSize,
+                            is460 ? kWeaponDamage460Size : kWeaponDamageSize,
+                            is460 ? kStrikeCraftDamage460Size : kStrikeCraftDamageSize,
+                            is460 ? kComponentModifier460Size : kComponentModifierSize,
+                            kComponentRangeMeanSize,
+                            kSingleShipModifier460Size};
+    const size_t functionCount = is460 ? std::size(functions) : std::size(functions) - 1;
+    for (size_t i = 0; i < functionCount; ++i)
         bindings.push_back({functions[i], code + i * 8192});
     // Native __chkstk's ABI preserves RAX; fixture allocas are below one page.
     code[120000] = 0xc3;
-    bindings.push_back({shipstats::Relative(l.functions[1], 0xe7), code + 120000});
-    for (int i = 0; i < 8; ++i) {
+    bindings.push_back({shipstats::Relative(l.functions[1], is460 ? 0x100 : 0xe7), code + 120000});
+    for (size_t i = 0; i < functionCount; ++i) {
         auto target = code + i * 8192;
         memcpy(target, functions[i], sizes[i]);
         for (size_t off = 0; off + 4 <= sizes[i]; ++off)
@@ -164,12 +175,13 @@ int main(int argc, char** argv) {
                 }
     }
     std::array<uint8_t, 0x1200> ship{};
-    std::array<uint8_t, 0x800> design{}, size{}, fleet{}, mods{}, penaltyMods{}, state{}, definition{}, section{},
+    std::array<uint8_t, 0x800> design{}, size{}, fleet{}, mods{}, penaltyState{}, state{}, definition{}, section{},
         system{}, federation{};
-    std::array<uint8_t, 0x3000> owner{}, foreign{};
+    std::array<uint8_t, 0x3800> owner{}, foreign{};
     systemObject = system.data();
     *l.state = state.data();
-    Set(state.data(), 0x290, penaltyMods.data());
+    Set(state.data(), l.stateModifiers, penaltyState.data());
+    auto penaltyMods = penaltyState.data() + l.nestedModifiers;
     expectedSystemRef = ship.data() + 0x20;
     Check(reinterpret_cast<uintptr_t>(expectedSystemRef) > UINT32_MAX,
           "system reference fixture exercises the high pointer bits");
@@ -182,7 +194,7 @@ int main(int argc, char** argv) {
     Set(ship.data(), 0, vt);
     Set(ship.data(), 0x20, refVt);
     Set(ship.data(), 0x1100, owner.data());
-    Set(ship.data(), 0x458 + 0x580, size.data());
+    Set(ship.data(), l.shipSize + 0x580, size.data());
     Set(design.data(), 0, vt);
     Set(design.data(), 0x580, size.data());
     Set(design.data(), 0x590, definition.data());
@@ -190,7 +202,7 @@ int main(int argc, char** argv) {
     Set(owner.data(), 0x18, vt);
     Set(foreign.data(), 0x18, vt);
     Set(federation.data(), 0, vt);
-    Set(owner.data(), 0x1c38, federation.data());
+    Set(owner.data(), l.ownerFederation, federation.data());
     *l.fleetDb = nullptr;
     *l.nullFleet = fleet.data();
     std::array<uint8_t, 0x110> record{};
@@ -204,7 +216,7 @@ int main(int argc, char** argv) {
     Set(weapon.data(), 0, vt);
     Set(strike.data(), 0, vt);
     weapon[0x60] = strike[0x60] = 1;
-    strike[0x1e1] = 2;
+    strike[l.componentKind] = 2;
     std::array<uint8_t, 0xa0> slots{};
     uint8_t* componentList[] = {weapon.data(), strike.data(), weapon.data(), strike.data(), weapon.data()};
     for (size_t i = 0; i < 5; ++i)
@@ -217,23 +229,24 @@ int main(int argc, char** argv) {
     Set(categories.data(), 0x80, 702);
     Set(categories.data(), 0x84, 703);
     for (auto c : {weapon.data(), strike.data()}) {
-        Set(c, 0x890, categories.data());
-        Set(c, 0x89c, 2);
+        Set(c, l.categoryData, categories.data());
+        Set(c, l.categoryCount, 2);
     }
-    std::vector<int> ids = {0x3a, 0x40,  0x206, 0x20a, 0x6a, 0x168, 0x205, 0x20b,
-                            0x41, 0x1d2, 0x1d3, 0x230, 700,  701,   702,   703};
+    std::vector<int> ids = {damageIds.initial, damageIds.initialBio, damageIds.initialAlternate, damageIds.final,
+                            damageIds.finalFlat, damageIds.federation, damageIds.finalBio, damageIds.finalAlternate,
+                            damageIds.home, damageIds.inside, damageIds.outside, damageIds.special, 700, 701, 702, 703};
     size_t initial = ids.size();
     for (size_t i = 0; i < initial; ++i)
         ids.push_back(ids[i] + 1024);
     for (int i = 600; i < 616; ++i)
         ids.push_back(i);
     std::vector<int64_t> values(ids.size() * 2), penalties(ids.size() * 2);
-    for (auto p : {mods.data(), penaltyMods.data()}) {
+    for (auto p : {mods.data(), penaltyMods}) {
         Set(p, 0x10, ids.data());
         Set(p, 0x1c, int(ids.size()));
     }
     Set(mods.data(), 0x38, values.data());
-    Set(penaltyMods.data(), 0x38, penalties.data());
+    Set(penaltyMods, 0x38, penalties.data());
     std::mt19937_64 rng(991332);
     for (int n = 0; n < 12000; ++n) {
         for (size_t i = 0; i < ids.size(); ++i) {
@@ -245,25 +258,25 @@ int main(int argc, char** argv) {
             *const_cast<int64_t*>(d) = int64_t(rng() % 100000) + 100000;
         for (auto c : {weapon.data(), strike.data()})
             for (size_t o = 0x11c8; o < 0x1330; o += 8)
-                Set(c, o, int64_t(rng() % 100000) + 100000);
-        Set(strike.data(), 0x11c8, int(rng() % 8));
-        strike[0x11e0] = rng() % 4;
-        weapon[0x1330] = rng() % 4;
-        design[0x468] = rng() % 15;
+                Set(c, o - l.components.fieldShift, int64_t(rng() % 100000) + 100000);
+        Set(strike.data(), 0x11c8 - l.components.fieldShift, int(rng() % 8));
+        strike[0x11e0 - l.components.fieldShift] = rng() % 4;
+        weapon[0x1330 - l.components.fieldShift] = rng() % 4;
+        design[0x468] = rng() % (l.designSizeSentinel + 1);
         Set(design.data(), 0xd0, int64_t(rng() % 100000000));
         Set(design.data(), 0x380, int64_t(rng() % 100000000));
-        Set(size.data(), 0xc8, uint32_t(rng() % 2) * 0x4000 + uint32_t(rng() % 2) * 0x10000);
+        Set(size.data(), bioFlags, uint32_t(rng() % 2) * 0x4000 + uint32_t(rng() % 2) * 0x10000);
         ship[0x60] = rng() % 2;
         fleet[0x78] = rng() % 2;
         federation[0x60] = rng() % 2;
         federation[0x61] = rng() % 2;
         owner[0x78] = foreign[0x78] = rng() % 2;
-        owner[0x2e98] = rng() % 2;
+        owner[l.ownerHome] = rng() % 2;
         Set(system.data(), 0x100, n % 2 ? owner.data() : foreign.data());
         Set(fleet.data(), 0x100, uint32_t(rng() % 4));
         fleet[0x101] = rng() % 2;
-        Set(ship.data(), 0xef8, int64_t(rng() % 100000000));
-        Set(ship.data(), 0xa40, int64_t(rng() % 100000000) - 1000000);
+        Set(ship.data(), l.maximumHull, int64_t(rng() % 100000000));
+        Set(ship.data(), l.currentHull, int64_t(rng() % 100000000) - 1000000);
         calls.clear();
         int64_t native;
         reinterpret_cast<shipdamage::MainFn>(code)(&native, design.data(), mods.data(), ship.data(), n % 2 != 0,
@@ -291,9 +304,9 @@ int main(int argc, char** argv) {
     auto expected = -(componentmath::Damage(l.components, weapon.data(), false, false) * numeric::Integer(3) +
                       componentmath::Damage(l.components, strike.data(), true, false) * numeric::Integer(2));
     Check(adjustments == expected, "component multiplier zero cancels enormous first multiplier before narrowing");
-    Set(ship.data(), 0xef8, INT64_MAX);
-    Set(ship.data(), 0xa40, INT64_MAX);
-    Check(shipdamage::Penalty(l, ship.data(), 0x40).Zero(), "full huge hull has no damage penalty");
+    Set(ship.data(), l.maximumHull, INT64_MAX);
+    Set(ship.data(), l.currentHull, INT64_MAX);
+    Check(shipdamage::Penalty(l, ship.data(), damageIds.final).Zero(), "full huge hull has no damage penalty");
     printf(
         "ship damage: 12000 full native fixtures, callback order, duplicate components and wide cancellation; %d failures\n",
         failures);

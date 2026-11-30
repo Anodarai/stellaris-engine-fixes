@@ -2,6 +2,7 @@
 #pragma once
 #include "../../core/locate.h"
 #include "../numericmath.h"
+#include "healthpower460_patterns.h"
 
 namespace fleetoverflow {
 constexpr char kPower[] =
@@ -41,21 +42,32 @@ struct Locations {
     uint8_t** nullShip = nullptr;
     ShipFn shipPower = nullptr;
     size_t flags = 0, type = 0, ships = 0, count = 0, currentHealth = 0, maxHealth = 0, shipId = 0;
+    bool boundedHealthConversion = false;
 };
 
 inline bool Locate(const locate::Image& img, Locations& out, std::string& error) {
     uint8_t* a = locate::FindOne(img, "CFleet::CalcMilitaryPower", kPower, error);
     if (!a)
         return false;
-    uint8_t* b = locate::FindOne(img, "CFleet::CalcMilitaryPowerIncludeHealth", kHealthPower, error);
-    if (!b)
+    auto old = locate::FindInCode(img, kHealthPower, 2);
+    auto current = locate::FindInCode(img, numericpatterns::kHealthPower460, 2);
+    if (old.size() + current.size() != 1) {
+        error = old.empty() && current.empty() ? "CFleet::CalcMilitaryPowerIncludeHealth: not found"
+                                              : "CFleet::CalcMilitaryPowerIncludeHealth: more than one match";
         return false;
+    }
+    bool bounded = !current.empty();
+    auto b = bounded ? current.front() : old.front();
+    size_t loopShift = bounded ? 30 : 0;
+    size_t healthType = bounded ? 134 : 107;
+    size_t healthShips = bounded ? 252 : 159;
+    size_t healthCount = bounded ? 333 : 306;
     auto target = [](uint8_t* p, size_t operand) { return locate::RelTarget(p + operand, p + operand + 4); };
     if (locate::Disp32(a + 12) != locate::Disp32(b + 16) || locate::Disp32(a + 38) != locate::Disp32(a + 206) ||
-        locate::Disp32(a + 38) != locate::Disp32(b + 31) || locate::Disp32(b + 31) != locate::Disp32(b + 107) ||
-        locate::Disp32(a + 80) != locate::Disp32(b + 159) || locate::Disp32(a + 66) != locate::Disp32(b + 306) ||
-        a[143] >= 128 || a[143] != b[367] || target(a, 101) != target(b, 325) || target(a, 149) != target(b, 373) ||
-        target(a, 163) != target(b, 386)) {
+        locate::Disp32(a + 38) != locate::Disp32(b + 31) || locate::Disp32(b + 31) != locate::Disp32(b + healthType) ||
+        locate::Disp32(a + 80) != locate::Disp32(b + healthShips) || locate::Disp32(a + 66) != locate::Disp32(b + healthCount) ||
+        a[143] >= 128 || a[143] != b[367 + loopShift] || target(a, 101) != target(b, 325 + loopShift) ||
+        target(a, 149) != target(b, 373 + loopShift) || target(a, 163) != target(b, 386 + loopShift)) {
         error = "fleet-power functions disagree about layout or callees";
         return false;
     }
@@ -78,6 +90,7 @@ inline bool Locate(const locate::Image& img, Locations& out, std::string& error)
     out.shipDb = reinterpret_cast<uint8_t**>(target(a, 101));
     out.nullShip = reinterpret_cast<uint8_t**>(target(a, 149));
     out.shipPower = reinterpret_cast<ShipFn>(target(a, 163));
+    out.boundedHealthConversion = bounded;
     return true;
 }
 
@@ -103,7 +116,16 @@ inline bool Compute(const Locations& loc, uint8_t* fleet, int mode, bool cached,
         int64_t maximum = *reinterpret_cast<int64_t*>(fleet + loc.maxHealth);
         int64_t ratio = maximum ? numeric::MulDiv(current, 32768, maximum) : 0;
         // Vanilla goes through decimal rounding and back before scaling each ship. Preserve it.
-        factor = numeric::DecimalToBinary(numeric::BinaryToDecimal(ratio));
+        int64_t decimal = numeric::BinaryToDecimal(ratio);
+        if (loc.boundedHealthConversion) {
+            constexpr int64_t limit = 0xffffffffffff;
+            int64_t whole = ratio / 32768;
+            if (whole > limit / 100000)
+                decimal = limit;
+            else if (whole < -limit / 100000)
+                decimal = -limit;
+        }
+        factor = numeric::DecimalToBinary(decimal);
     }
     auto ids = *reinterpret_cast<const uint32_t**>(fleet + loc.ships);
     numeric::Sum total;

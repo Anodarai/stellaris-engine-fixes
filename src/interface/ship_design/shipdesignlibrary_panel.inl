@@ -78,11 +78,8 @@ void AcceptDesignName(void*, const game::String* text) {
 void OpenDesignName(const sdl::Design& design) {
     if (g_starbaseDialog || g_designDialog)
         return;
-    static const struct {
-        uintptr_t manager;
-        void (*invoke)(void*, const game::String*);
-    } callbackVtable{0, AcceptDesignName};
-    TradeTextCallback callback{reinterpret_cast<uintptr_t>(&callbackVtable) | 1};
+    static const TextDialogTarget target{AcceptDesignName};
+    TextDialogScratch callback;
     auto title = uinavigation::Text("Save design to the library (all games; same name replaces)");
     auto initial = uinavigation::Text(design.name);
     auto* memory = reinterpret_cast<void* (*)(size_t)>(g_starbaseDialogUi.allocate)(g_starbaseDialogUi.dialogSize);
@@ -91,8 +88,9 @@ void OpenDesignName(const sdl::Design& design) {
     g_designPending = design;
     g_designDialogError.clear();
     g_designDialog =
-        reinterpret_cast<uint8_t* (*)(void*, const game::String*, const game::String*, const TradeTextCallback*)>(
-            g_starbaseDialogUi.dialogConstructor)(memory, &title, &initial, &callback);
+        reinterpret_cast<uint8_t* (*)(void*, const game::String*, const game::String*, const void*)>(
+            g_starbaseDialogUi.dialogConstructor)(memory, &title, &initial,
+                                                  TextDialogArg(target, g_starbaseDialogUi.stdFunction, callback));
     reinterpret_cast<int (*)(void*, void*)>(g_starbaseDialogUi.addUpdateable)(*g_starbaseDialogUi.idler,
                                                                               g_designDialog);
 }
@@ -103,6 +101,7 @@ void DesignShowPanel(bool open) {
     p.open = open && p.built;
     if (!p.built)
         return;
+    StarbaseShowButton(g_designBackground.button, p.open);
     for (int i = sdl::kSave; i < sdl::kRow0; ++i)
         StarbaseShowButton(g_designControls[i].button, p.open);
     for (int i = 0; i < sdl::kMaxRows; ++i)
@@ -115,7 +114,7 @@ void DesignRefresh() {
     if (!p.built)
         return;
     auto* c = g_designControls;
-    StarbaseText(c[sdl::kToggle].button, p.open ? "Design library (close)" : "Design library");
+    StarbaseText(c[sdl::kToggle].button, p.open ? "Close Library" : "Design Library");
     if (!p.open) {
         DesignShowPanel(false);
         return;
@@ -124,11 +123,12 @@ void DesignRefresh() {
     p.selected = page.selected;
     p.page = page.page;
     p.follow = false;
+    DesignFitRows(static_cast<int>(page.rows.size()));
     for (int i = 0; i < sdl::kMaxRows; ++i) {
         const bool row = i < static_cast<int>(page.rows.size());
         p.rows[i] = row ? page.rows[i].name : std::string();
         if (row)
-            StarbaseText(c[sdl::kRow0 + i].button, page.rows[i].label);
+            StarbaseText(c[sdl::kRow0 + i].button, (p.rowIndent ? "  " : "") + page.rows[i].label);
     }
     StarbaseText(c[sdl::kPage].button, page.pageLabel);
     const auto now = GetTickCount64();
@@ -162,7 +162,7 @@ void DesignLoadSelected(uint8_t* designer) {
     Log(LogLevel::Info, "ship_design_library", "loaded \"%s\" (%s): %d parts placed, %d skipped", d.name.c_str(),
         d.size.c_str(), report.placed, report.skipped);
     for (const auto& problem : report.problems)
-        Log(LogLevel::Info, "ship_design_library", "  skipped: %s", problem.c_str());
+        Log(LogLevel::Info, "ship_design_library", "  skipped: %s", sdl::PlainText(problem).c_str());
     if (report.problems.empty()) {
         DesignNotice("Loaded " + sdl::Ellipsize(d.name, 30) + "; Save it to use it");
     } else {

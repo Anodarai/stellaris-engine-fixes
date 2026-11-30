@@ -10,12 +10,18 @@ struct Spec {
     int source, offset;
 };
 // Source 0: decimal frame field; 1: R12; 2: R13; 3: *R13;
-// 4: RBX with the native +50000 removed using unsigned arithmetic.
+// 4: RBX with the native +50000 removed using unsigned arithmetic; 5: *R12.
 constexpr Spec specs[] = {{0, 0xc08, 0, -0x18}, {0, 0xcdc, 1, 0},     {0, 0xe89, 0, -8},    {0, 0xf4a, 0, 0x28},
                           {0, 0x1205, 0, 0},    {0, 0x12c2, 0, 8},    {0, 0x13c3, 0, 0x18}, {0, 0x1480, 0, 0x30},
                           {0, 0x162e, 2, 0},    {0, 0x16eb, 0, 0x38}, {1, 0x7f0, 3, 0},     {1, 0xe7c, 0, 0x1b0},
                           {1, 0x1561, 4, 0}};
+constexpr Spec specs460[] = {
+    {0, 0xd32, 0, -8},   {0, 0xe14, 1, 0},    {0, 0xfbf, 0, 8},    {0, 0x108e, 0, 0x38},
+    {0, 0x135e, 0, 0x10}, {0, 0x142c, 0, 0x18}, {0, 0x152b, 0, 0x28}, {0, 0x15f3, 0, 0x40},
+    {0, 0x179f, 2, 0},   {0, 0x1867, 0, 0x48}, {1, 0x7ef, 5, 0},    {1, 0xec0, 0, 0x1a0},
+    {1, 0x14fd, 4, 0}};
 constexpr size_t kArguments = sizeof(specs) / sizeof(specs[0]);
+static_assert(std::size(specs460) == kArguments);
 constexpr size_t kCount = kArguments + 4;
 struct Data {
     const Spec* spec = nullptr;
@@ -26,6 +32,8 @@ struct Locations {
     numericpatch::Block blocks[kCount];
     Data data[kArguments];
     uint8_t* triggerReturn = nullptr;
+    uint8_t* rounding = nullptr;
+    bool borealis = false;
 };
 inline int64_t Rounded(int64_t raw) {
     return numeric::MulDiv(raw, 1, 100000, numeric::Rounding::NearestAway);
@@ -40,6 +48,8 @@ inline int64_t Raw(const C& c, const Spec& s) {
         return int64_t(c.r13);
     case 3:
         return *reinterpret_cast<int64_t*>(c.r13);
+    case 5:
+        return *reinterpret_cast<int64_t*>(c.r12);
     default:
         return int64_t(c.rbx - 50000);
     }
@@ -79,16 +89,18 @@ inline bool Argument(C& c, const void* opaque) {
         return false;
     }
 }
-inline bool BaseRound(C& c, const void*) {
-    c.r12 = uint64_t(Rounded(*reinterpret_cast<int64_t*>(c.r12)));
+template <bool Borealis> bool BaseRound(C& c, const void*) {
+    auto input = Borealis ? *reinterpret_cast<const int64_t**>(c.rbp + 0x138)
+                          : reinterpret_cast<const int64_t*>(c.r12);
+    c.r12 = uint64_t(Rounded(*input));
     return true;
 }
-inline bool BaseArgument(C& c, const void*) {
+template <bool Borealis> bool BaseArgument(C& c, const void*) {
     auto value = int64_t(c.r12);
-    *reinterpret_cast<int32_t*>(c.rbp + 0xc8) = int32_t(value);
+    *reinterpret_cast<int32_t*>(c.rbp + (Borealis ? 0xd8 : 0xc8)) = int32_t(value);
     if (value < INT32_MIN || value > INT32_MAX) {
-        *reinterpret_cast<uint32_t*>(c.rbp + 0x40) = 8;
-        *reinterpret_cast<int64_t*>(c.rbp + 0xc0) = value * 32768;
+        *reinterpret_cast<uint32_t*>(c.rbp + (Borealis ? 0x50 : 0x40)) = 8;
+        *reinterpret_cast<int64_t*>(c.rbp + (Borealis ? 0xd0 : 0xc0)) = value * 32768;
     }
     return true;
 }
@@ -110,21 +122,34 @@ inline bool TriggerArgument(C& c, const void* opaque) {
     *reinterpret_cast<int64_t*>(c.rbp + 0xa0) = value * 32768;
     return true;
 }
-inline bool Locate(const locate::Image& image, Locations& l, std::string& error, uint8_t* const* verified = nullptr) {
+inline bool Locate(const locate::Image& image, Locations& l, std::string& error, uint8_t* const* verified = nullptr,
+                   bool is460 = false) {
+    using namespace numericpatterns;
     uint8_t* roots[2];
-    for (int i = 0; i < 2; ++i) {
-        roots[i] = verified ? verified[i]
-                            : locate::FindOne(image, "diplomatic display owner",
-                                              i ? numericpatterns::kFinalWeight : numericpatterns::kBaseWeight, error);
-        if (!roots[i])
+    if (verified) {
+        roots[0] = verified[0];
+        roots[1] = verified[1];
+    } else {
+        auto legacy = locate::FindInCode(image, kBaseWeight, 2);
+        auto current = locate::FindInCode(image, kBaseWeight460, 2);
+        if (legacy.size() + current.size() != 1) {
+            error = "base diplomatic display owner was missing or ambiguous";
             return false;
+        }
+        is460 = !current.empty();
+        roots[0] = is460 ? current.front() : legacy.front();
+        roots[1] = locate::FindOne(image, "final diplomatic display owner", is460 ? kFinalWeight460 : kFinalWeight,
+                                   error);
     }
+    if (!roots[0] || !roots[1])
+        return false;
+    l.borealis = is460;
     auto localize = locate::FindOne(image, "wide diplomatic localization", numericpatterns::kBinaryLocalize, error);
     if (!localize)
         return false;
     uint8_t* expected = nullptr;
     for (size_t i = 0; i < kArguments; ++i) {
-        const auto& s = specs[i];
+        const auto& s = (is460 ? specs460 : specs)[i];
         auto& b = l.blocks[i];
         b.at = roots[s.function] + s.call;
         if (b.at[0] != 0xe8) {
@@ -143,17 +168,20 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error,
         l.data[i] = {&s, reinterpret_cast<numericdisplay::LocalizeFn>(localize), &b};
         b.data = &l.data[i];
     }
+    l.rounding = numericdisplay::Call(roots[0] + (is460 ? 0x1048 : 0xf03));
     auto& round = l.blocks[kArguments];
-    round.at = roots[0] + 0x8e9;
+    round.at = roots[0] + (is460 ? 0xa15 : 0x8e9);
     round.stolen = 7;
-    round.span = 0x2e;
-    round.handler = &BaseRound;
+    round.span = is460 ? 0x34 : 0x2e;
+    round.handler = is460 ? &BaseRound<true> : &BaseRound<false>;
     auto& arg = l.blocks[kArguments + 1];
-    arg.at = roots[0] + 0x97d;
+    arg.at = roots[0] + (is460 ? 0xaaf : 0x97d);
     arg.stolen = arg.span = 7;
-    arg.handler = &BaseArgument;
-    if (!locate::MatchAt(round.at, locate::Parse("49 8B 04 24 48 85 C0")) ||
-        !locate::MatchAt(arg.at, locate::Parse("44 89 A5 C8 00 00 00"))) {
+    arg.handler = is460 ? &BaseArgument<true> : &BaseArgument<false>;
+    const char* roundPrefix = is460 ? "48 8B 8D 38 01 00 00 48 8B 01" : "49 8B 04 24 48 85 C0";
+    const char* argPattern = is460 ? "44 89 A5 D8 00 00 00" : "44 89 A5 C8 00 00 00";
+    if (!locate::MatchAt(round.at, locate::Parse(roundPrefix)) ||
+        !locate::MatchAt(arg.at, locate::Parse(argPattern))) {
         error = "base diplomatic display argument changed";
         return false;
     }

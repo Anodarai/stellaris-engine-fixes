@@ -169,6 +169,55 @@ inline uint8_t* FindOne(const Image& img, const char* what, const char* pattern,
     return hits[0];
 }
 
+// The single match of `first`, else of `second` (a later build's variant); `error` names the second.
+inline uint8_t* FindOneOf(const Image& img, const char* what, const char* first, const char* second,
+                          std::string& error) {
+    std::string ignored;
+    if (auto* p = FindOne(img, what, first, ignored))
+        return p;
+    return FindOne(img, what, second, error);
+}
+
+// Start of the x64 unwind-table entry containing this instruction, or null.
+inline uint8_t* FunctionStart(const Image& image, uint8_t* address, bool followChains = false) {
+    auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(image.base);
+    auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(image.base + dos->e_lfanew);
+    auto directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    auto rows = reinterpret_cast<RUNTIME_FUNCTION*>(image.base + directory.VirtualAddress);
+    size_t count = directory.Size / sizeof(RUNTIME_FUNCTION);
+    uintptr_t rva = uintptr_t(address) - uintptr_t(image.base);
+    size_t lo = 0, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (rows[mid].BeginAddress <= rva)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (!lo || rva >= rows[lo - 1].EndAddress)
+        return nullptr;
+    auto entry = rows[lo - 1];
+    if (followChains) {
+        // MSVC can split a function into several unwind records as it saves/restores registers.
+        const size_t size = nt->OptionalHeader.SizeOfImage;
+        for (unsigned depth = 0; depth < 32; ++depth) {
+            if (size_t(entry.UnwindData) + 4 > size)
+                return nullptr;
+            const uint8_t* info = image.base + entry.UnwindData;
+            if (((info[0] >> 3) & UNW_FLAG_CHAININFO) == 0)
+                return image.base + entry.BeginAddress;
+            const size_t next = size_t(entry.UnwindData) + 4 + 2 * ((info[2] + 1) & ~1);
+            if (next + sizeof(entry) > size)
+                return nullptr;
+            memcpy(&entry, image.base + next, sizeof(entry));
+            if (entry.BeginAddress >= entry.EndAddress || entry.EndAddress > size)
+                return nullptr;
+        }
+        return nullptr;
+    }
+    return image.base + entry.BeginAddress;
+}
+
 // Whether code at `begin` calls `target` within `size` bytes (any E8 byte that decodes to it).
 inline bool CallsWithin(const Image& img, const uint8_t* begin, size_t size, const uint8_t* target) {
     for (const Section& s : img.code) {

@@ -399,8 +399,8 @@ BOOL WINAPI MoveFileWHook(LPCWSTR from, LPCWSTR to) {
     return r;
 }
 
-// Points the exe's import of a KERNEL32 function at `hook`. False if the exe doesn't import it.
-bool HookKernel32Import(const char* function, void* hook, void** original) {
+// Points the exe's import of `function` from `dll` at `hook`. False if the exe doesn't import it.
+bool HookImport(const char* dll, const char* function, void* hook, void** original) {
     auto base = reinterpret_cast<uint8_t*>(g_base);
     auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
     auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
@@ -408,7 +408,7 @@ bool HookKernel32Import(const char* function, void* hook, void** original) {
     if (!dir.VirtualAddress)
         return false;
     for (auto d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); d->Name; ++d) {
-        if (_stricmp(reinterpret_cast<const char*>(base + d->Name), "KERNEL32.dll") != 0 || !d->OriginalFirstThunk)
+        if (_stricmp(reinterpret_cast<const char*>(base + d->Name), dll) != 0 || !d->OriginalFirstThunk)
             continue;
         auto names = reinterpret_cast<IMAGE_THUNK_DATA*>(base + d->OriginalFirstThunk);
         auto slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + d->FirstThunk);
@@ -428,6 +428,10 @@ bool HookKernel32Import(const char* function, void* hook, void** original) {
         }
     }
     return false;
+}
+
+bool HookKernel32Import(const char* function, void* hook, void** original) {
+    return HookImport("KERNEL32.dll", function, hook, original);
 }
 
 void InstallFileLookups(HMODULE self) {

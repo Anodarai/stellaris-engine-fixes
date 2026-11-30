@@ -13,6 +13,9 @@
 //                    (interface_runtime.inl, interface_navigation.inl); starbase templates, the
 //                    shipyard checkbox and the ship design library (their *_runtime.inl files)
 //   [script_storage] stores for Paradox script (scriptstorage_runtime.inl, pdxstore.h, mpstore.h)
+//   [galaxy]         spawned systems' hyperlanes, the spawn_trace diagnostic and the console command
+//                    sef_spawn (spawnsystem_runtime.inl, hyperlanechoice.h), and the fast hyperlane
+//                    distance rebuild (hyperlanedistances_runtime.inl, hyperlanedistances.h)
 //   [multiplayer]    the result-changing settings in the game's checksum (mpchecksum_runtime.inl,
 //                    mpchecksum.h)
 // This file keeps the shared helpers (logging, game strings, hooking, settings), includes each
@@ -21,6 +24,8 @@
 // feature whose patterns are not found stays off, the others still work.
 #include <windows.h>
 #include <psapi.h>
+#include <d3d11.h>
+#include <dxgi1_4.h>
 
 #include <algorithm>
 #include <atomic>
@@ -36,11 +41,16 @@
 #include <unordered_set>
 #include <vector>
 
+#define SEF_CHECK_GAME_VERSION
 #include "performance/allocator.h"
+#include "core/release_version.h"
 #include "ai/aibossthreat.h"
 #include "ai/aifleettrace.h"
 #include "ai/aiwarguard.h"
 #include "core/game.h"
+#include "galaxy/hyperlanechoice.h"
+#include "galaxy/hyperlanedistances.h"
+#include "galaxy/spawnsystem_patterns.h"
 #include "core/devstats.h"
 #include "ai/ai_patterns.h"
 #include "ai/incometarget.h"
@@ -53,6 +63,8 @@
 #include "performance/pathcache.h"
 #include "performance/speed_patterns.h"
 #include "performance/tick_patterns.h"
+#include "performance/headless.h"
+#include "performance/headless_patterns.h"
 #include "storage/pdxstore.h"
 #include "storage/storage_patterns.h"
 #include "numeric/economy/resourceoverflow.h"
@@ -92,7 +104,11 @@
 #pragma comment(lib, "user32.lib")
 
 // Exports of the system DLL we stand in for, forwarded to the real one.
+#if defined(SEF_PROXY_WINMM)
 #include "core/exports_winmm.h"
+#else
+#include "core/exports_version.h"
+#endif
 
 namespace {
 
@@ -228,6 +244,31 @@ std::string FormatDate(int32_t d) {
 // ---------------------------------------------------------------------------
 // Hooking
 
+#ifdef SEF_DEV_STATS
+// Dev build only: with SEF_AUDIT_WRITES=<file> set, every range of stellaris.exe the mod overwrites
+// is appended to the file as "<rva hex> <length>", for ghidra_scripts/BranchesInto.java: no branch
+// may land inside a range after its first byte (re/numeric_overflow.md, second live crash).
+void AuditWrite(const void* at, size_t n) {
+    static HANDLE file = [] {
+        char path[MAX_PATH];
+        DWORD len = GetEnvironmentVariableA("SEF_AUDIT_WRITES", path, MAX_PATH);
+        if (len == 0 || len >= MAX_PATH)
+            return INVALID_HANDLE_VALUE;
+        return CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+    }();
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    char line[64];
+    int len = sprintf_s(line, "%llX %zu\r\n", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(at) - g_base),
+                        n);
+    DWORD written;
+    WriteFile(file, line, static_cast<DWORD>(len), &written, nullptr);
+}
+#else
+inline void AuditWrite(const void*, size_t) {}
+#endif
+
 // Replaces the first `stolen` bytes of `target` (position-independent instructions, at least 14
 // bytes) with an absolute jump to `hook`. Returns a trampoline that runs them and jumps back,
 // i.e. the original function, or null.
@@ -256,14 +297,17 @@ uint8_t* InstallJumpHook(uint8_t* target, size_t stolen, void* hook) {
         return nullptr;
     }
     memcpy(target, patch, stolen);
+    AuditWrite(target, stolen);
     VirtualProtect(target, stolen, old, &old);
     FlushInstructionCache(GetCurrentProcess(), target, stolen);
     return tramp;
 }
 
 // Called once a frame from the tick hook (CheckTickHook); defined later, in
-// scriptstorage_runtime.inl, starbasetemplates_runtime.inl and shipdesignlibrary_runtime.inl.
+// scriptstorage_runtime.inl, starbasetemplates_runtime.inl, shipdesignlibrary_runtime.inl and
+// spawnsystem_runtime.inl.
 void StoreFrame();
+void SpawnTestFrame();
 void StarbaseTemplateFrame();
 void ShipDesignLibraryFrame();
 
@@ -331,6 +375,7 @@ bool WriteCode(uint8_t* at, const void* bytes, size_t n) {
     if (!VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old))
         return false;
     memcpy(at, bytes, n);
+    AuditWrite(at, n);
     VirtualProtect(at, n, old, &old);
     FlushInstructionCache(GetCurrentProcess(), at, n);
     return true;
@@ -421,10 +466,13 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 
 // [speed]: savings inside the simulation, then while the game loads.
 #include "performance/simulation_runtime.inl"
+#include "performance/sidebar_runtime.inl"
 #include "performance/loadtime_runtime.inl"
 
 // Tick pacing and the console command sef_bench.
 #include "performance/bench_runtime.inl"
+#include "performance/headless_runtime.inl"
+#include "performance/frameprobe_runtime.inl" // [diagnostics] frame_probe, after the bench hooks it reads
 
 // The numeric fixes ([numeric_fixes] in stellaris-engine-fixes.ini; re/numeric_overflow.md).
 #include "numeric/numericfixes_runtime.inl"
@@ -434,6 +482,11 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 
 // Script storage: the "@sef:" commands, the stores and their multiplayer copies.
 #include "storage/scriptstorage_runtime.inl"
+
+// spawn_system: the new system's hyperlane, spawn_trace and sef_spawn (re/spawn_system.md).
+#include "galaxy/spawnsystem_runtime.inl"
+// fast_hyperlane_distances: the distance rebuild without its A* while the galaxy only grows.
+#include "galaxy/hyperlanedistances_runtime.inl"
 
 // The interface additions ([interface]): trade amounts, the planet queue shortcut, Contacts.
 #include "interface/interface_runtime.inl"
@@ -480,16 +533,7 @@ void MaybeLogSummary() {
 #endif
 }
 
-// True when the host process is stellaris.exe.
-bool IsStellaris() {
-    wchar_t path[MAX_PATH];
-    DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH)
-        return false;
-    const wchar_t* name = wcsrchr(path, L'\\');
-    name = name ? name + 1 : path;
-    return _wcsicmp(name, L"stellaris.exe") == 0;
-}
+#include "core/update_startup.inl"
 
 // The hooks that log summaries run only in a game; this covers the load and the main menu.
 DWORD WINAPI SummaryThread(void*) {
@@ -504,27 +548,32 @@ DWORD WINAPI SummaryThread(void*) {
 
 void Install(HMODULE self) {
     QueryPerformanceFrequency(&g_qpcFreq);
-    Log(LogLevel::Info, "startup", "stellaris-engine-fixes loaded, stellaris.exe base=%p",
-        reinterpret_cast<void*>(g_base));
+    const auto& result = gameversion::g_hostBuild;
+    Log(LogLevel::Info, "startup", "stellaris-engine-fixes %s, %s SHA-256 %s, image base=%p",
+        SEF_RELEASE_VERSION, result.build->label, result.hash, reinterpret_cast<void*>(g_base));
     LONGLONG t0 = Now();
     locate::Image img = locate::Describe(reinterpret_cast<uint8_t*>(g_base));
-    alloc::Install(img, &Log); // first: before the game's CRT allocates anything
     std::string error;
     if (!locate::LocateStrings(img, g_str, error)) {
+        alloc::ClearEnvironment();
         Log(LogLevel::Error, "startup",
-            "%s; this stellaris.exe differs from the versions stellaris-engine-fixes knows, nothing is hooked",
-            error.c_str());
+            "failed to locate game strings: %s; no patches installed", error.c_str());
         return;
     }
+    alloc::Install(img, &Log); // before the game's CRT allocates anything
     // The order is the one the features have always been installed in; the log follows it.
     // Outliner sorting.
     InstallFleets(img);
     InstallMegastructures(img);
     // Tick pacing and sef_bench, then what uses the tick and date fields they find.
     InstallBench(self, img);
+    InstallHeadless(self, img); // after InstallBench: its RenderFrame and CheckTick hooks
+    InstallSidebarLayout(self, img);
+    InstallFrameProbe(self, img);
     InstallAiFixes(self, img); // after InstallBench: the AI schedule reads the date it finds
     InstallAiFleetTrace(self, img);
     InstallScriptStorage(self, img);
+    InstallSpawnSystem(self, img); // after InstallBench: the console, tick and date hooks
     // [speed] inside the simulation.
     InstallIntel(self, img);
     InstallCombat(self, img);
@@ -585,10 +634,24 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(module);
         g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        if (!IsStellaris())
+        if (!alloc::g_settings.hostMatches)
             return TRUE; // other programs in the game folder: plain proxy
         OpenLog(module);
-        Install(module);
+        const auto& result = gameversion::g_hostBuild;
+        if (result.build) {
+            Install(module);
+        } else if (result.error) {
+            Log(LogLevel::Error, "startup", "cannot hash stellaris.exe (Windows error %lu); no patches installed",
+                result.error);
+        } else {
+            Log(LogLevel::Error, "startup", "unsupported stellaris.exe SHA-256 %s; no patches installed", result.hash);
+        }
+#ifdef SEF_DEV_STATS
+        // With SEF_AUDIT_EXIT set, end the process once every hook is in (see AuditWrite).
+        if (GetEnvironmentVariableA("SEF_AUDIT_EXIT", nullptr, 0))
+            TerminateProcess(GetCurrentProcess(), 0);
+#endif
+        StartNoticeAndUpdate(module);
     } else if (reason == DLL_PROCESS_DETACH) {
         StoreExit();
     }

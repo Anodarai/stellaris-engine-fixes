@@ -215,9 +215,9 @@ void ReinforceRefresh(uint8_t* view) {
     if (available && ReinforceChecked() != ReinforceAllowed(id, owner))
         ReinforceSetChecked(ReinforceAllowed(id, owner));
     auto* handler = reinterpret_cast<uint8_t*>(&g_reinforceTooltip);
-    Method<PointerMethod>(box, 0x220)(box, handler);
+    Method<PointerMethod>(box, guislots::Slot(guislots::kSetTooltipHandler))(box, handler);
     if (g_reinforceLabel)
-        Method<PointerMethod>(g_reinforceLabel, 0x220)(g_reinforceLabel, handler);
+        Method<PointerMethod>(g_reinforceLabel, guislots::Slot(guislots::kSetTooltipHandler))(g_reinforceLabel, handler);
 }
 
 // Caller holds the template lock; every 10 s from the frame pass. Drops the entries of starbases that
@@ -395,9 +395,9 @@ void AddReinforceCheckbox(uint8_t* root, uint8_t* view) {
         g_reinforceLabel = label;
     }
     auto* handler = reinterpret_cast<uint8_t*>(&g_reinforceTooltip);
-    Method<PointerMethod>(boxObject, 0x220)(boxObject, handler);
+    Method<PointerMethod>(boxObject, guislots::Slot(guislots::kSetTooltipHandler))(boxObject, handler);
     if (label)
-        Method<PointerMethod>(label, 0x220)(label, handler);
+        Method<PointerMethod>(label, guislots::Slot(guislots::kSetTooltipHandler))(label, handler);
     Log(LogLevel::Info, "shipyard_reinforce", "checkbox at %d,%d in a %dx%d box, label \"%s\"%s", boxAt.x, boxAt.y,
         size.x, size.y, Label(width), label ? "" : " (label not created)");
 }

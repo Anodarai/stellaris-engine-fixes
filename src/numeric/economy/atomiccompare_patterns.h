@@ -4,4 +4,7 @@ namespace numericpatterns {
 constexpr char kAtomicCompareSubtract[] =
     "48 85 C0 7E 17 48 8B C8 4C 3B C0 49 0F 4C C8 48 8B D0 48 2B D1 F0 49 0F B1 11 75 E4 ";
 constexpr size_t kAtomicCompareSubtractSize = 28;
+constexpr char kAtomicCompareSubtract460[] =
+    "48 85 C0 7E 17 48 8B C8 4C 3B C0 49 0F 4C C8 48 8B D0 48 2B D1 F0 49 0F B1 11 75 E4 ";
+constexpr size_t kAtomicCompareSubtract460Size = 28;
 } // namespace numericpatterns

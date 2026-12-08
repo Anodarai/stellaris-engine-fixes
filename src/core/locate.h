@@ -9,8 +9,10 @@
 #pragma once
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -47,16 +49,21 @@ inline bool MatchAt(const uint8_t* p, const Pattern& pat) {
     return true;
 }
 
+struct SkipNone {
+    bool operator()(const uint8_t*) const { return false; }
+};
+
 // All matches of `pat` in [begin, end), at most `limit`. `anchor` is the index of a fixed byte to
-// search for first; the rarer that byte, the faster.
+// search for first; the rarer that byte, the faster. Starts for which `skip` is true don't count.
+template <class Skip = SkipNone>
 inline std::vector<uint8_t*> FindAll(uint8_t* begin, uint8_t* end, const Pattern& pat, size_t limit = 8,
-                                     size_t anchor = 0) {
+                                     size_t anchor = 0, Skip skip = {}) {
     std::vector<uint8_t*> hits;
     if (pat.empty() || end - begin < static_cast<ptrdiff_t>(pat.size()))
         return hits;
     if (pat[anchor] < 0) {
         for (uint8_t* p = begin; p + pat.size() <= end && hits.size() < limit; ++p) {
-            if (MatchAt(p, pat))
+            if (MatchAt(p, pat) && !skip(p))
                 hits.push_back(p);
         }
         return hits;
@@ -67,10 +74,97 @@ inline std::vector<uint8_t*> FindAll(uint8_t* begin, uint8_t* end, const Pattern
         if (!a)
             break;
         uint8_t* p = const_cast<uint8_t*>(a) - anchor;
-        if (MatchAt(p, pat))
+        if (MatchAt(p, pat) && !skip(p))
             hits.push_back(p);
     }
     return hits;
+}
+
+// --- The mod's own patches ------------------------------------------------------------------
+//
+// Every byte of the image the mod has overwritten (code and data: hooks, inline patches, vtable
+// and import slots), with the byte the game shipped. FindInCode and FindPointer read through it,
+// so a locator finds a function as the game shipped it even when a feature installed earlier has
+// already hooked it: the order features install in doesn't matter. Operand reads a locator does
+// itself (p[32], Disp32, RelTarget) read live memory; use OriginalBytes for any that may lie
+// inside another feature's patch.
+//
+// Every writer calls RecordPatch just before it changes the bytes. Writing back a byte's original
+// value (a feature taking its patch back) removes it.
+
+struct PatchedByte {
+    uint8_t original;
+    const uint8_t* write; // the first byte of the write that changed it, for messages
+};
+
+struct PatchRegistry {
+    SRWLOCK lock = SRWLOCK_INIT;
+    std::map<const uint8_t*, PatchedByte> bytes;
+};
+
+inline PatchRegistry& Patches() {
+    static PatchRegistry r;
+    return r;
+}
+
+inline void RecordPatch(const uint8_t* at, const void* newBytes, size_t n) {
+    auto& r = Patches();
+    auto* b = static_cast<const uint8_t*>(newBytes);
+    AcquireSRWLockExclusive(&r.lock);
+    for (size_t i = 0; i < n; ++i) {
+        auto it = r.bytes.find(at + i);
+        if (it != r.bytes.end()) {
+            if (b[i] == it->second.original)
+                r.bytes.erase(it);
+        } else if (b[i] != at[i]) {
+            r.bytes.emplace(at + i, PatchedByte{at[i], at});
+        }
+    }
+    ReleaseSRWLockExclusive(&r.lock);
+}
+
+// Drops what is recorded in [begin, end): memory being freed (tests that install into a copy of
+// the image per case, and the next copy may land at the same address).
+inline void ForgetPatches(const uint8_t* begin, const uint8_t* end) {
+    auto& r = Patches();
+    AcquireSRWLockExclusive(&r.lock);
+    r.bytes.erase(r.bytes.lower_bound(begin), r.bytes.lower_bound(end));
+    ReleaseSRWLockExclusive(&r.lock);
+}
+
+// The first byte of a recorded write covering any of [at, at + n), or null.
+inline const uint8_t* PatchedBy(const uint8_t* at, size_t n) {
+    auto& r = Patches();
+    AcquireSRWLockShared(&r.lock);
+    auto it = r.bytes.lower_bound(at);
+    const uint8_t* by = it != r.bytes.end() && it->first < at + n ? it->second.write : nullptr;
+    ReleaseSRWLockShared(&r.lock);
+    return by;
+}
+
+// [at, at + n) as the game shipped it.
+inline void OriginalBytes(const uint8_t* at, size_t n, uint8_t* out) {
+    memcpy(out, at, n);
+    auto& r = Patches();
+    AcquireSRWLockShared(&r.lock);
+    for (auto it = r.bytes.lower_bound(at); it != r.bytes.end() && it->first < at + n; ++it)
+        out[it->first - at] = it->second.original;
+    ReleaseSRWLockShared(&r.lock);
+}
+
+// The patched bytes as runs [begin, end), in address order.
+inline std::vector<std::pair<const uint8_t*, const uint8_t*>> PatchedRuns() {
+    std::vector<std::pair<const uint8_t*, const uint8_t*>> runs;
+    auto& r = Patches();
+    AcquireSRWLockShared(&r.lock);
+    for (const auto& [p, _] : r.bytes) {
+        if (!runs.empty() && runs.back().second == p)
+            runs.back().second = p + 1;
+        else
+            runs.emplace_back(p, p + 1);
+    }
+    ReleaseSRWLockShared(&r.lock);
+    return runs;
 }
 
 inline int32_t Disp32(const uint8_t* p) {
@@ -131,12 +225,47 @@ inline std::vector<uint8_t*> FindInCode(const Image& img, const char* text, size
             anchor = i;
     }
     std::vector<uint8_t*> hits;
-    for (const Section& s : img.code) {
-        for (uint8_t* h : FindAll(s.begin, s.end, pat, limit - hits.size(), anchor))
-            hits.push_back(h);
-        if (hits.size() >= limit)
-            break;
+    const auto runs = PatchedRuns();
+    if (runs.empty()) {
+        for (const Section& s : img.code) {
+            for (uint8_t* h : FindAll(s.begin, s.end, pat, limit - hits.size(), anchor))
+                hits.push_back(h);
+            if (hits.size() >= limit)
+                break;
+        }
+        return hits;
     }
+    if (pat.empty())
+        return hits;
+    const size_t len = pat.size();
+    // A start whose match would cover a patched byte: those are matched against the original bytes.
+    auto overlapsPatch = [&](const uint8_t* p) {
+        auto it = std::lower_bound(runs.begin(), runs.end(), p,
+                                   [](const auto& run, const uint8_t* q) { return run.second <= q; });
+        return it != runs.end() && it->first < p + len;
+    };
+    for (const Section& s : img.code) {
+        // Starts clear of every patch, in live memory (all matches: the limit applies at the end).
+        for (uint8_t* h : FindAll(s.begin, s.end, pat, SIZE_MAX, anchor, overlapsPatch))
+            hits.push_back(h);
+        // Starts overlapping a patch, in a copy with the original bytes put back.
+        std::vector<uint8_t> copy;
+        for (const auto& [rb, re] : runs) {
+            if (re <= s.begin || rb >= s.end)
+                continue;
+            uint8_t* from = rb - s.begin >= static_cast<ptrdiff_t>(len - 1) ? const_cast<uint8_t*>(rb) - (len - 1)
+                                                                            : s.begin;
+            uint8_t* to = s.end - re >= static_cast<ptrdiff_t>(len - 1) ? const_cast<uint8_t*>(re) + (len - 1) : s.end;
+            copy.resize(to - from);
+            OriginalBytes(from, copy.size(), copy.data());
+            for (uint8_t* h : FindAll(copy.data(), copy.data() + copy.size(), pat, SIZE_MAX, anchor))
+                hits.push_back(from + (h - copy.data()));
+        }
+    }
+    std::sort(hits.begin(), hits.end());
+    hits.erase(std::unique(hits.begin(), hits.end()), hits.end());
+    if (hits.size() > limit)
+        hits.resize(limit);
     return hits;
 }
 
@@ -145,12 +274,33 @@ inline uintptr_t* FindPointer(const Image& img, const uint8_t* fn, size_t* count
     uintptr_t want = img.pointerBase + static_cast<uintptr_t>(fn - img.base);
     uintptr_t* found = nullptr;
     *count = 0;
+    const auto runs = PatchedRuns();
+    auto aligned = [](const uint8_t* q) {
+        return reinterpret_cast<uintptr_t*>((reinterpret_cast<uintptr_t>(q) + 7) & ~uintptr_t(7));
+    };
     for (const Section& s : img.data) {
-        auto p = reinterpret_cast<uintptr_t*>((reinterpret_cast<uintptr_t>(s.begin) + 7) & ~uintptr_t(7));
-        for (; reinterpret_cast<uint8_t*>(p + 1) <= s.end; ++p) {
-            if (*p == want) {
+        for (auto p = aligned(s.begin); reinterpret_cast<uint8_t*>(p + 1) <= s.end; ++p) {
+            if (*p == want && (runs.empty() || !PatchedBy(reinterpret_cast<uint8_t*>(p), sizeof(*p)))) {
                 found = p;
                 ++*count;
+            }
+        }
+        // Slots the mod changed count with the value the game shipped.
+        uintptr_t* lastChecked = nullptr;
+        for (const auto& [rb, re] : runs) {
+            if (re <= s.begin || rb >= s.end)
+                continue;
+            for (auto p = aligned(rb - 7); reinterpret_cast<const uint8_t*>(p) < re; ++p) {
+                if (p <= lastChecked || reinterpret_cast<uint8_t*>(p) < s.begin ||
+                    reinterpret_cast<uint8_t*>(p + 1) > s.end)
+                    continue;
+                lastChecked = p;
+                uintptr_t original;
+                OriginalBytes(reinterpret_cast<uint8_t*>(p), sizeof(original), reinterpret_cast<uint8_t*>(&original));
+                if (original == want) {
+                    found = p;
+                    ++*count;
+                }
             }
         }
     }

@@ -25,6 +25,7 @@ enum PanelControl {
     kPanelEdit,
     kPanelCopyCode,  // the selected template, or the editor's draft, as a share code
     kPanelPasteCode, // a share code into the editor
+    kPanelReserve,   // opens the minimum stockpile reserve settings
     kPanelRow0
 };
 inline constexpr int kPanelMaxRows = 24;
@@ -88,7 +89,9 @@ inline PanelRect PanelLayout(int control, const PanelGeometry& g, bool slotRows 
     case kPanelDelete:
         return {right, apply, half, h};
     case kPanelStop:
-        return {left, stop, full, h};
+        return {left, stop, half, h};
+    case kPanelReserve:
+        return {right, stop, half, h};
     case kPanelStatus:
         return {left, status, full, h};
     case kPanelNew:

@@ -87,20 +87,25 @@ struct JumpHook {
     void* hook;
 };
 
-// Takes back the first `count` hooks. A trampoline begins with the bytes its hook replaced.
+// Takes back the first `count` hooks from the hook registry (and restores bytes if committed).
 void RemoveJumpHooks(const JumpHook* hooks, size_t count, uint8_t* const* trampolines) {
+    (void)trampolines;
     for (size_t i = 0; i < count; ++i) {
-        WriteCode(hooks[i].target, trampolines[i], hooks[i].stolen);
+        g_hooks.Remove(hooks::Kind::Jump, hooks[i].target, hooks[i].hook);
     }
 }
 
-// Installs the hooks in order and stores each one's trampoline. If one fails, takes back those
-// before it and returns false.
+// Installs the hooks in a transactional group and stores each one's trampoline. If one fails,
+// rolls back the group and returns false.
 bool InstallJumpHooks(const JumpHook* hooks, size_t count, uint8_t** trampolines) {
+    EnsureHooksInitialized();
+    const uint32_t gid = g_hooks.BeginGroup("jump_group");
     for (size_t i = 0; i < count; ++i) {
-        trampolines[i] = InstallJumpHook(hooks[i].target, hooks[i].stolen, hooks[i].hook);
+        trampolines[i] = InstallJumpHook(hooks[i].target, hooks[i].stolen, hooks[i].hook, gid);
         if (!trampolines[i]) {
-            RemoveJumpHooks(hooks, i, trampolines);
+            g_hooks.AbortGroup(gid);
+            for (size_t j = 0; j < i; ++j)
+                trampolines[j] = nullptr;
             return false;
         }
     }
@@ -147,6 +152,7 @@ bool InstallFixedPointConversion(HMODULE self, const locate::Image& img, bool re
     // Acquire write access to all three ranges before changing any code.
     if (protectedCount == 3) {
         for (int i = 0; i < 3; ++i) {
+            locate::RecordPatch(sites[i], patches[i], sizes[i]);
             memcpy(sites[i], patches[i], sizes[i]);
             AuditWrite(sites[i], sizes[i]);
             FlushInstructionCache(GetCurrentProcess(), sites[i], sizes[i]);

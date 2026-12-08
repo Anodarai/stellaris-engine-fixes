@@ -56,6 +56,9 @@ int main(int argc, char** argv) {
     Check(FP("", "colonizer_idle_days=180\0") != FP("", "colonizer_idle_days=90\0"), "the value is part of the text");
     Check(FP("stockpile_arithmetic=1\0", "") != FP("resource_multiplication=1\0", ""), "the key is part of the text");
     Check(FP("some_new_fix=1\0", "") == "sef-rules-1;numeric_fixes.some_new_fix=1", "an unknown key counts");
+    // A value counts as the installers read it (ini::ParseInt): quoted and hex values are on.
+    Check(FP("stockpile_arithmetic=\"1\"\0", "") == FP("stockpile_arithmetic=1\0", ""), "a quoted value counts");
+    Check(FP("", "colonizer_idle_days=0xB4\0") == FP("", "colonizer_idle_days=180\0"), "a hex value counts");
     // Windows reads the first of two entries with one key.
     Check(FP("stockpile_arithmetic=0\0stockpile_arithmetic=1\0", "").empty(), "a repeated key: the first entry counts");
     Check(FP("stockpile_arithmetic=1\0stockpile_arithmetic=0\0", "") ==

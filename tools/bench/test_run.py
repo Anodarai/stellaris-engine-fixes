@@ -46,6 +46,18 @@ class BenchRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(run.BenchError, "bad mask"):
             run.check_headless("now ERROR headless | bad mask\n", {"enabled": "0"})
 
+    def test_checkpoint_dates_from_windows_log_lines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / run.LOG
+            log.write_bytes(b"now INFO  sef_auto_bench | checkpoint_requested=2300.01.01\r\n"
+                            b"now INFO  sef_auto_bench | checkpoint_requested=2350.01.01\r\n"
+                            b"now STATS sef_auto_bench | complete=1 run=1\r\n")
+            dates = []
+            result = next(run.poll_results(Mock(), log, 1, 1, root / "CANCEL", dates.append))
+            self.assertIn("complete=1 run=1", result)
+            self.assertEqual(dates, ["2300.01.01", "2350.01.01"])
+
     def test_cases_cover_shipped_performance_settings(self):
         cfg = configparser.ConfigParser()
         cfg.read(run.PROJECT / run.INI, encoding="utf-8")
@@ -128,7 +140,7 @@ class BenchRunnerTests(unittest.TestCase):
                 self.assertEqual(cfg.getint("script_storage", "enabled"), 0)
                 fields = (
                     f"wall_s=0.2 active_s=0.2 paused_s=0 speed=5 speed_changed=0 smoothing_changed=0 "
-                    f"in_tick_frame_ms=33 batch_ticks={batch} days=2 first_date=2201.01.01 last_date=2201.01.03 "
+                    f"in_tick_frame_ms={cfg.getint('speed', 'in_tick_frame_ms')} batch_ticks={batch} days=2 first_date=2201.01.01 last_date=2201.01.03 "
                     f"ms_per_day={90 if batch else 100} days_per_s=10 simulation_s=0.1 in_tick_frame_s=0.03 "
                     f"between_tick_s=0.07 longest_tick_ms=20"
                 )

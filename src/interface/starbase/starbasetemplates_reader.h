@@ -1,7 +1,9 @@
 #pragma once
 #include "starbasetemplates_native.h"
 #include "starbasetemplates.h"
+#include "starbasetemplates_commands.h"
 #include "starbasetemplates_editor.h"
+#include "starbasetemplates_reserve.h"
 #include "../../performance/natsort.h"
 #include "../../core/game.h"
 #include <stdexcept>
@@ -74,6 +76,32 @@ inline bool CallComponentName(uint8_t* function, uint8_t* definition, game::Stri
         return false;
     }
 }
+inline bool CallEconomyModuleValid(uint8_t* module, uint32_t validSlot) {
+    __try {
+        if (!module)
+            return false;
+        auto* vtable = *reinterpret_cast<uintptr_t**>(module);
+        return reinterpret_cast<bool(__fastcall*)(uint8_t*)>(vtable[validSlot / 8])(module);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+inline bool CallEconomyCapTable(uint8_t* fn, uint8_t* module, NativeResourceTable* table) {
+    __try {
+        reinterpret_cast<void(__fastcall*)(uint8_t*, NativeResourceTable*)>(fn)(module, table);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+inline bool CallEconomyGetResource(uint8_t* fn, uint8_t* module, int64_t* out, uint8_t* resource) {
+    __try {
+        reinterpret_cast<int64_t*(__fastcall*)(uint8_t*, int64_t*, uint8_t*)>(fn)(module, out, resource);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 struct NativeReader {
     SelectionLocations selection;
     ConstructionLocations construction;
@@ -81,6 +109,9 @@ struct NativeReader {
     // Template editor; `editorLocated` false leaves slot counts to what the draft holds.
     EditorLocations editor;
     bool editorLocated = false;
+    // Minimum stockpile reserve; `reserveLocated` false disables reserve checks and UI.
+    ReserveLocations reserve;
+    bool reserveLocated = false;
     void (*gameFree)(void*) = nullptr; // frees a CString buffer the game allocated
 
     // The chain from `first` on, with each level's listed slots.
@@ -275,6 +306,68 @@ struct NativeReader {
             s.queue.push_back({kind, static_cast<size_t>(slot), DefinitionKey(ReadField<uint8_t*>(buildable, 8))});
         }
         return s;
+    }
+
+    int32_t ResourceCount() const {
+        if (!reserveLocated || !reserve.resources)
+            return 0;
+        auto* db = ReadField<uint8_t*>(reserve.resources);
+        if (!db)
+            return 0;
+        const int32_t count = ReadField<int32_t>(db, reserve.resourceArray + 0xC);
+        return count > 0 && count <= kMaxReserveResources ? count : 0;
+    }
+
+    // Reads every loaded resource's key, current stockpile and storage cap for `country`.
+    // When `costs` (length `costCount`) is supplied, attaches each resource's order cost.
+    bool ReadResources(uint8_t* country, std::vector<ResourceSnapshot>& out, const int64_t* costs = nullptr,
+                       int32_t costCount = 0) const {
+        out.clear();
+        if (!reserveLocated || !country || !reserve.resources)
+            return false;
+        auto* db = ReadField<uint8_t*>(reserve.resources);
+        if (!db)
+            return false;
+        auto* list = ReadField<uint8_t**>(db, reserve.resourceArray);
+        const int32_t count = ReadField<int32_t>(db, reserve.resourceArray + 0xC);
+        if (!list || count <= 0 || count > kMaxReserveResources)
+            return false;
+        auto* mod = ReadField<uint8_t*>(country, reserve.countryModule);
+        if (!mod || !CallEconomyModuleValid(mod, reserve.moduleValidSlot))
+            return false;
+        int64_t caps[kMaxReserveResources];
+        for (int32_t i = 0; i < count; ++i)
+            caps[i] = INT64_MAX;
+        NativeResourceTable capTable;
+        capTable.Init(caps, count, reserve.tableAllocVtable);
+        if (!CallEconomyCapTable(reserve.capTable, mod, &capTable))
+            return false;
+        out.reserve(static_cast<size_t>(count));
+        for (int32_t i = 0; i < count; ++i) {
+            auto* res = ReadField<uint8_t*>(list, size_t(i) * 8);
+            if (!res)
+                continue;
+            const auto keyStr = ReadField<game::String>(res, reserve.resourceKey);
+            if (!keyStr.size || keyStr.size > 128 || keyStr.cap < keyStr.size)
+                continue;
+            std::string key(keyStr.size, '\0');
+            if (!CopyMemoryChecked(key.data(), keyStr.data(), keyStr.size))
+                continue;
+            const int32_t idx = ReadField<int32_t>(res, reserve.resourceIndex);
+            if (idx < 0 || idx >= count)
+                continue;
+            int64_t stock = 0;
+            if (!CallEconomyGetResource(reserve.getResource, mod, &stock, res))
+                return false;
+            ResourceSnapshot snap;
+            snap.key = std::move(key);
+            snap.name = ResourceDisplayName(snap.key);
+            snap.stock = stock;
+            snap.maxStock = caps[idx];
+            snap.cost = (costs && idx < costCount) ? costs[idx] : 0;
+            out.push_back(std::move(snap));
+        }
+        return !out.empty();
     }
 };
 }

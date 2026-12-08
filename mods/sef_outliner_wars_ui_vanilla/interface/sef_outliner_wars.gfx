@@ -1,0 +1,21 @@
+# The Wars group's row background: the outliner's own row textures as cornered tiles, so they are
+# drawn at the row's 24 pixels. GFX_outliner_member_bg is a plain sprite drawn at its texture's 50
+# pixels whatever the size, so a selected or hovered row's frame covered two rows. The game swaps
+# in the background's sprite name + "_selected" while a row is selected (COutlinerMember), so both
+# must exist.
+spriteTypes = {
+	corneredTileSpriteType = {
+		name = "GFX_sef_outliner_wars_row_bg"
+		textureFile = "gfx/interface/buttons/outliner_entry.dds"
+		borderSize = { x = 10 y = 10 }
+		noOfFrames = 3
+		effectFile = "gfx/FX/buttonstate_onlydisable.shader"
+	}
+	corneredTileSpriteType = {
+		name = "GFX_sef_outliner_wars_row_bg_selected"
+		textureFile = "gfx/interface/buttons/outliner_selected_entry.dds"
+		borderSize = { x = 10 y = 10 }
+		noOfFrames = 3
+		effectFile = "gfx/FX/buttonstate_onlydisable.shader"
+	}
+}

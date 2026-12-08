@@ -22,8 +22,7 @@ DWORD WINAPI StartupNoticeAndUpdate(void* self) {
     if (slash == std::wstring::npos)
         return 0;
     folder.resize(slash + 1);
-    const std::wstring ini = folder + L"stellaris-engine-fixes.ini";
-    if (!GetPrivateProfileIntW(L"updates", L"check_on_startup", 1, ini.c_str()))
+    if (!IniInt(module, "updates", "check_on_startup", 1))
         return 0;
     const std::wstring updater = folder + L"sef-updater.exe";
     if (GetFileAttributesW(updater.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -61,11 +60,6 @@ void StartNoticeAndUpdate(HMODULE self) {
     if (gameversion::g_hostBuild.build)
         return;
 #endif
-    // Start asynchronously. This thread's entry point cannot run until loader notifications finish.
-    HANDLE thread = CreateThread(nullptr, 0, &StartupNoticeAndUpdate, self, 0, nullptr);
-    if (thread)
-        CloseHandle(thread);
-    else
-        Log(LogLevel::Error, "startup", "could not start the startup notification thread (Windows error %lu)",
-            GetLastError());
+    // On its own thread, once the game runs (StartThreadWhenGameRuns: not from DllMain).
+    StartThreadWhenGameRuns(&StartupNoticeAndUpdate, self, "startup notification");
 }

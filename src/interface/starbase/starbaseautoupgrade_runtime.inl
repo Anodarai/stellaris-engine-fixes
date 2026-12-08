@@ -104,26 +104,10 @@ void StarbaseAutoUpgradeLook(uint32_t id) {
     reinterpret_cast<void (*)(uint8_t*, float)>(g_buttonSetAlpha)(button, entry || refused ? 1.0f : 0.4f);
 }
 
-// Replaces a game CString's text. On Windows its heap buffer comes from the game's operator new
-// and is freed by its operator delete (g_str.gameFree) unless kind is 1.
-void StarbaseSetGameString(game::String* s, const std::string& text) {
-    FreeGameString(*s);
-    if (text.size() > 0xF) {
-        auto* buffer = static_cast<char*>(
-            reinterpret_cast<void* (*)(size_t)>(g_starbaseTemplateReader.construction.allocate)(text.size() + 1));
-        if (!buffer)
-            return;
-        s->ptr = buffer;
-        s->cap = text.size();
-    }
-    memcpy(s->cap > 0xF ? s->ptr : s->buf, text.c_str(), text.size() + 1);
-    s->size = text.size();
-}
-
 bool StarbaseAutoUpgradeTooltipCpp(uint8_t* tooltip) {
     namespace au = starbaseautoupgrade;
     auto* view = g_autoUpgradeToggle.view;
-    if (!view || !g_starbaseTemplatesOn)
+    if (!view || !g_autoUpgradeOn)
         return false;
     const auto id = starbasetemplates::ReadField<uint32_t>(view, g_starbaseTemplateReader.selection.selectedReference);
     std::string text;
@@ -143,7 +127,8 @@ bool StarbaseAutoUpgradeTooltipCpp(uint8_t* tooltip) {
                                : last->second                  ? au::LastRun::Queued
                                                                : au::LastRun::Refused);
     }
-    StarbaseSetGameString(reinterpret_cast<game::String*>(tooltip), text); // CToolTip::_Instant (+0)
+    GuiSetGameString(reinterpret_cast<game::String*>(tooltip), text,
+                     g_starbaseTemplateReader.construction.allocate); // CToolTip::_Instant (+0)
     return true;
 }
 // CTooltipHandler: GetToolTip(const CGuiObject*, CToolTip&) and a scalar deleting destructor. The

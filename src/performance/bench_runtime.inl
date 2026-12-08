@@ -26,8 +26,9 @@
 // See re/simulation_speed.md.
 
 struct PacingSettings {
-    int inTickFrameMs = 33; // 0: the game's own rate
+    int inTickFrameMs = 0; // 0: the game's own rate
     bool batchTicks = true;
+    bool smoothFleetLoop = false; // a frame checkpoint after each fleet in MicroUpdate's serial loop
 };
 PacingSettings g_pacing;
 LONGLONG g_minFrameGap = 0; // in_tick_frame_ms in QPC ticks
@@ -40,9 +41,17 @@ game::TurnTickFn g_origTurnTick = nullptr;
 game::RenderFrameFn g_origRenderFrame = nullptr;
 DWORD g_mainThread = 0;
 
+bool FrameHubReady() { return g_frameHubStaged || g_origCheckTick != nullptr; }
+bool TurnTickHubReady() { return g_turnTickHubStaged || g_origTurnTick != nullptr; }
+bool RenderFrameHubReady() { return g_renderFrameHubStaged || g_origRenderFrame != nullptr; }
+
 int g_renderDepth = 0; // RenderFrame calls in progress: a CheckTick inside one is a nested frame
-bool g_headlessFrames = false; // [headless] enabled: no frame is drawn from inside the simulation (headless_runtime.inl)
-void HeadlessFrame(uint8_t* idler); // headless_runtime.inl, once per normal frame
+// [diagnostics] frame_probe's present-gap timeline (frameprobe_runtime.inl), dev build only: what the
+// main thread is doing between presents. Null unless the probe is installed.
+enum GapPhase : int { kGapOutside, kGapTick, kGapMicro, kGapAI, kGapDaily, kGapMonthly, kGapYearly,
+                      kGapInTickFrame, kGapBetweenCommandFrame, kGapPhases };
+int (*g_gapEnter)(int phase) = nullptr; // enters a phase, returns the one it left
+void (*g_gapBench)(bool start) = nullptr; // a sef_bench run starts or ends
 bool g_inTurnTick = false;
 
 struct BenchRun {
@@ -77,9 +86,19 @@ struct AutoBench {
     size_t index = 0;
     int days = 0;
     int warmupDays = 0;
+    bool observe = false; // [benchmark] observe: enter observer mode before unpausing
+    ULONGLONG observeRequestedAt = 0;
+    locate::LocalObserved observed;
+    std::vector<int32_t> checkpoints;
+    size_t checkpointIndex = 0;
+    std::wstring checkpointAck;
+    uint8_t** currentIdler = nullptr;
+    int32_t saveManagerOffset = 0;
+    uint8_t* startSave = nullptr;
     int32_t saveDate = 0;
     int speed = 4; // zero-based game speed
     uint8_t* dumpGamestate = nullptr; // [benchmark] dump_gamestate: OnExecute_DebugDumpGamestate after each run
+    uint8_t* scriptProfiler = nullptr; // [benchmark] script_profiler: OnExecute_ScriptProfiler around the measured days
     uint8_t* state = nullptr;
     LONGLONG end = 0;
 };
@@ -110,12 +129,28 @@ void StartBench(LONGLONG now, double seconds) {
     g_run.intelFast = g_intelFast.load();
     g_run.combatInserts = g_combatInserts;
     g_run.combatSkipped = g_combatSkipped;
+    if (g_gapBench)
+        g_gapBench(true);
 }
 
 void FailAutoBench(const char* reason) {
     g_run.active = false;
     g_autoBench.phase = AutoBenchPhase::Off;
     Log(LogLevel::Error, "sef_auto_bench", "%s", reason);
+}
+
+// [benchmark] script_profiler: the console's script_profiler, called directly, turns the game's script
+// profiler on when the measured days start and off after the last one, which writes
+// logs/script_profiling.log and script_profiling_summary.log. The profiler slows the scripts it times.
+void ToggleScriptProfiler(const char* when) {
+    if (!g_autoBench.scriptProfiler)
+        return;
+    uint8_t args[0x18] = {}; // an empty CPdxArray<CString>: the handler reads no arguments
+    game::ConsoleResult result{};
+    reinterpret_cast<game::EffectCommandFn>(g_autoBench.scriptProfiler)(&result, args);
+    // The reply's buffer stays allocated: two per run.
+    Log(LogLevel::Info, "sef_auto_bench", "script_profiler=%s reply=%.*s run=%zu", when,
+        static_cast<int>((std::min)(result.text.size, size_t(120))), result.text.data(), g_autoBench.index + 1);
 }
 
 // Sets a flag for the duration of a call, also when an exception passes through.
@@ -140,10 +175,22 @@ void __fastcall TurnTickHook(uint8_t* state, void* checksums) {
     int32_t before = 0;
     const bool dated = (measure || warming) && ReadInt(state + g_bench.stateDate, &before);
     LONGLONG t0 = measure ? Now() : 0;
+    int32_t dayBefore = 0;
+    const bool dayKnown = g_hubs.HasAfterNewDay() && ReadInt(state + g_bench.stateDate, &dayBefore);
+    if (g_hubs.HasBeforeTurnTick())
+        g_hubs.DispatchBeforeTurnTick(state);
     {
         FlagScope inTick(g_inTurnTick);
+        const int gapPrevious = g_gapEnter ? g_gapEnter(kGapTick) : 0;
         g_origTurnTick(state, checksums);
+        if (g_gapEnter)
+            g_gapEnter(gapPrevious);
     }
+    if (g_hubs.HasAfterTurnTick())
+        g_hubs.DispatchAfterTurnTick(state);
+    int32_t dayAfter = 0;
+    if (dayKnown && ReadInt(state + g_bench.stateDate, &dayAfter) && dayAfter / 24 != dayBefore / 24)
+        g_hubs.DispatchAfterNewDay(state, dayAfter);
     if (warming) {
         int32_t after = 0;
         const int32_t start = g_autoBench.saveDate + 24 * g_autoBench.warmupDays;
@@ -155,6 +202,7 @@ void __fastcall TurnTickHook(uint8_t* state, void* checksums) {
             g_run.haveDate = true;
             g_run.speed = g_autoBench.speed;
             g_autoBench.phase = AutoBenchPhase::Measuring;
+            ToggleScriptProfiler("on");
         }
         return;
     }
@@ -195,8 +243,8 @@ void __fastcall RenderFrameHook(void* a, void* b, void* c, void* d) {
         g_origRenderFrame(a, b, c, d);
         return;
     }
-    if (g_headlessFrames) {
-        // Headless: no frame is ever due, wherever the simulation asks.
+    if (!g_hubs.ShouldRenderFrame()) {
+        // A render filter (e.g. [headless]) suppressed frame rendering from the simulation.
         if (g_run.active)
             ++g_run.skippedFrames;
         return;
@@ -212,19 +260,28 @@ void __fastcall RenderFrameHook(void* a, void* b, void* c, void* d) {
         g_lastFrame = t0;
     }
     bool measure = g_run.active && g_renderDepth == 0;
+    const bool gap = g_gapEnter && g_renderDepth == 0;
+    const int gapPrevious = gap ? g_gapEnter(g_inTurnTick ? kGapInTickFrame : kGapBetweenCommandFrame) : 0;
+    const bool notifyObservers = g_renderDepth == 0 && g_hubs.HasRenderObservers();
+    if (notifyObservers)
+        g_hubs.DispatchRenderBefore(g_inTurnTick);
     {
         DepthScope depth(g_renderDepth);
         g_origRenderFrame(a, b, c, d);
     }
+    const LONGLONG elapsed = Now() - t0;
+    if (gap)
+        g_gapEnter(gapPrevious);
+    if (notifyObservers)
+        g_hubs.DispatchRenderAfter(g_inTurnTick, elapsed);
     if (!measure || !g_run.active)
         return;
-    LONGLONG t = Now() - t0;
     if (g_inTurnTick) {
         ++g_run.insideFrames;
-        g_run.insideTime += t;
+        g_run.insideTime += elapsed;
     } else {
         ++g_run.betweenFrames;
-        g_run.betweenTime += t;
+        g_run.betweenTime += elapsed;
     }
 }
 
@@ -243,6 +300,8 @@ void AddLine(std::string& out, const char* fmt, ...) {
 void FinishBench(LONGLONG now) {
     BenchRun& r = g_run;
     r.active = false;
+    if (g_gapBench)
+        g_gapBench(false);
     double wall = Seconds(now - r.start);
     double paused = (std::min)(Seconds(r.pausedTime), wall);
     double active = (std::max)(wall - paused, 1e-6);
@@ -346,15 +405,16 @@ void FinishBench(LONGLONG now) {
 // Runs a console command so its reply reaches the console, without recording it in the console's
 // history or console_history.txt. Longer text than the inline buffer is borrowed (kind 1), so it must
 // stay alive and NUL-terminated for the call.
-void RunCommandText(const char* text) {
+bool RunCommandText(const char* text) {
     uint8_t* console = *g_bench.console;
     if (!console)
-        return;
+        return false;
     game::String line = game::Borrow(text);
     uint8_t history = *g_bench.addToHistory;
     *g_bench.addToHistory = 0;
     reinterpret_cast<game::RunCommandFn>(g_bench.runCommand)(console, &line);
     *g_bench.addToHistory = history;
+    return true;
 }
 
 // Runs one of stellaris-engine-fixes' own commands so its reply reaches the console, without recording it
@@ -401,6 +461,86 @@ void DumpGamestate() {
         static_cast<int>((std::min)(result.text.size, size_t(200))), result.text.data(), g_autoBench.index + 1);
 }
 
+// The id of the country the local player sees, or kNoLocalCountry in observer mode. False on a fault.
+constexpr uint32_t kNoLocalCountry = 0xFFFFFFFF;
+bool ReadLocalCountry(const uint8_t* state, uint32_t* id) {
+    const auto& loc = g_autoBench.observed;
+    __try {
+        using Get = const uint8_t* (__fastcall*)(const uint8_t*);
+        const uint8_t* country = reinterpret_cast<Get>(loc.get)(state);
+        *id = country && country != *loc.nullCountry ? *reinterpret_cast<const uint32_t*>(country + loc.countryId)
+                                                     : kNoLocalCountry;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Request a local, packed save from the same manager used by the game's save UI.
+int StartCheckpointSave(uint8_t* idler, const char* path) {
+    game::String savePath = game::Borrow(path);
+    __try {
+        if (*g_autoBench.currentIdler != idler)
+            return -1;
+        uint8_t* manager = *reinterpret_cast<uint8_t**>(idler + g_autoBench.saveManagerOffset);
+        if (!manager)
+            return -1;
+        using StartSave = int (*)(uint8_t*, const game::String*, bool, bool, bool);
+        return reinterpret_cast<StartSave>(g_autoBench.startSave)(manager, &savePath, false, false, false);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+bool WaitingForCheckpoint(uint8_t* idler, const uint8_t* state) {
+    auto& bench = g_autoBench;
+    if (bench.checkpointIndex == bench.checkpoints.size())
+        return false;
+    const int32_t checkpoint = bench.checkpoints[bench.checkpointIndex];
+    int32_t date = 0;
+    if (!ReadInt(state + g_bench.stateDate, &date) || date > checkpoint) {
+        FailAutoBench("missed the checkpoint date");
+        return true;
+    }
+    if (date < checkpoint)
+        return false;
+
+    if (bench.checkpointAck.empty()) {
+        wchar_t profile[MAX_PATH];
+        DWORD length = GetEnvironmentVariableW(L"SEF_BENCH_USERDIR", profile, _countof(profile));
+        if (!length || length >= _countof(profile) || !SetBenchPaused(idler, true)) {
+            FailAutoBench("could not prepare a paused checkpoint in the redirected profile");
+            return true;
+        }
+        const std::string label = FormatDate(checkpoint);
+        const std::string path = "save games/sef_" + label + ".sav";
+        const int result = StartCheckpointSave(idler, path.c_str());
+        if (result != 0) {
+            Log(LogLevel::Info, "sef_auto_bench", "checkpoint=%s native_save_result=%d", label.c_str(), result);
+            FailAutoBench("the native save manager rejected the checkpoint");
+            return true;
+        }
+        bench.checkpointAck = std::wstring(profile, length) + L"\\sef-checkpoint-" +
+                              std::wstring(label.begin(), label.end()) + L".ready";
+        Log(LogLevel::Info, "sef_auto_bench", "checkpoint_requested=%s", label.c_str());
+        return true;
+    }
+    // Keep the game paused until the runner has validated and preserved the native archive.
+    if (!idler[g_bench.idlerPaused]) {
+        FailAutoBench("the game unpaused while writing a checkpoint");
+        return true;
+    }
+    if (GetFileAttributesW(bench.checkpointAck.c_str()) == INVALID_FILE_ATTRIBUTES)
+        return true;
+    bench.checkpointAck.clear();
+    ++bench.checkpointIndex;
+    if (bench.phase != AutoBenchPhase::Finished && !SetBenchPaused(idler, false)) {
+        FailAutoBench("the game could not resume after the checkpoint");
+        return true;
+    }
+    return false;
+}
+
 void AutoBenchFrame(uint8_t* idler) {
     const auto phase = g_autoBench.phase;
     auto* state = *g_bench.gameState;
@@ -430,6 +570,31 @@ void AutoBenchFrame(uint8_t* idler) {
             FailAutoBench("expected the requested save, paused in single player");
             return;
         }
+        if (g_autoBench.observe) {
+            // The console's `observe` hands the played empire to the AI; wait until no country is played.
+            uint32_t country = 0;
+            if (!ReadLocalCountry(state, &country)) {
+                FailAutoBench("could not read the played country");
+                return;
+            }
+            if (country != kNoLocalCountry) {
+                const auto now = GetTickCount64();
+                if (!g_autoBench.observeRequestedAt) {
+                    if (!RunCommandText("observe")) {
+                        FailAutoBench("the console was unavailable for the observe command");
+                        return;
+                    }
+                    g_autoBench.observeRequestedAt = now;
+                    Log(LogLevel::Info, "sef_auto_bench", "observe requested date=%s country=%u",
+                        FormatDate(date).c_str(), country);
+                } else if (now - g_autoBench.observeRequestedAt > 5000) {
+                    FailAutoBench("the game did not enter observer mode after the console command");
+                }
+                return;
+            }
+            g_autoBench.observeRequestedAt = 0;
+            Log(LogLevel::Info, "sef_auto_bench", "mode=observer date=%s", FormatDate(date).c_str());
+        }
         const auto ready = GetTickCount64();
         reinterpret_cast<void (*)(uint8_t*, int)>(g_autoBench.controls.setSpeed)(idler, g_autoBench.speed);
         if (!SetBenchPaused(idler, false)) {
@@ -446,21 +611,26 @@ void AutoBenchFrame(uint8_t* idler) {
             g_run.haveDate = true;
             g_run.speed = g_autoBench.speed;
             g_autoBench.phase = AutoBenchPhase::Measuring;
+            ToggleScriptProfiler("on");
         }
         return;
     }
-    if (state != g_autoBench.state || idler[g_bench.idlerMultiplayer]) {
+    if (!state || state != g_autoBench.state || idler[g_bench.idlerMultiplayer]) {
         FailAutoBench("the loaded game changed during the benchmark");
         return;
     }
     int32_t speed = -1;
-    if (!ReadInt(idler + g_bench.idlerSpeed, &speed) || speed != g_autoBench.speed || idler[g_bench.idlerPaused]) {
+    if (!ReadInt(idler + g_bench.idlerSpeed, &speed) || speed != g_autoBench.speed ||
+        (idler[g_bench.idlerPaused] && g_autoBench.checkpointAck.empty())) {
         FailAutoBench("the game paused or its speed changed during the benchmark");
         return;
     }
+    if (WaitingForCheckpoint(idler, state))
+        return;
     if (phase == AutoBenchPhase::Finished) {
         FinishBench(g_autoBench.end);
-        if (!SetBenchPaused(idler, true)) {
+        ToggleScriptProfiler("off");
+        if (!idler[g_bench.idlerPaused] && !SetBenchPaused(idler, true)) {
             FailAutoBench("the game's pause setter did not pause after the benchmark");
             return;
         }
@@ -542,14 +712,7 @@ uint64_t __fastcall CheckTickHook(uint8_t* idler, float frameSeconds) {
     if (g_renderDepth != 0 || GetCurrentThreadId() != g_mainThread)
         return g_origCheckTick(idler, frameSeconds);
     g_lastFrame = Now();
-    HeadlessFrame(idler);
-    if (g_autoBench.phase != AutoBenchPhase::Off)
-        AutoBenchFrame(idler);
-    BenchFrame(idler);
-    StoreFrame();
-    SpawnTestFrame();
-    StarbaseTemplateFrame();
-    ShipDesignLibraryFrame();
+    g_hubs.DispatchFrame(idler);
     int batch = TickBatch(idler);
     if (batch == 0)
         return g_origCheckTick(idler, frameSeconds);
@@ -648,16 +811,35 @@ game::ConsoleResult* Reply(game::ConsoleResult* out, bool ok, const std::string&
     return out;
 }
 
-// sef_spawn, in spawnsystem_runtime.inl.
-bool SpawnCommand(const std::string& arg, std::string& reply);
+void SetConsoleReplyString(void* ctx, const char* text, size_t len) {
+    if (ctx && text)
+        static_cast<std::string*>(ctx)->assign(text, len);
+}
+
+bool BenchCommandCb(const char* arg, hubs::ConsoleReply reply, void*) {
+    std::string out;
+    const bool ok = BenchCommand(arg ? arg : "", out);
+    if (reply.set)
+        reply.set(reply.ctx, out.data(), out.size());
+    return ok;
+}
+
+void AutoBenchFrameCb(uint8_t* idler, void*) {
+    if (g_autoBench.phase != AutoBenchPhase::Off)
+        AutoBenchFrame(idler);
+}
+
+void BenchFrameCb(uint8_t* idler, void*) {
+    BenchFrame(idler);
+}
 
 game::ConsoleResult* __fastcall ExecuteHook(void* manager, game::ConsoleResult* out, const uint8_t* args) {
     auto items = *reinterpret_cast<game::String* const*>(args + game::kArrayDataOffset);
     int count = *reinterpret_cast<const int*>(args + game::kArrayCountOffset);
     if (count < 1 || !items)
         return g_origExecute(manager, out, args);
-    const bool bench = SameText(items[0], "sef_bench");
-    if (!bench && !SameText(items[0], "sef_spawn"))
+    hubs::ConsoleCommand* cmd = g_hubs.FindConsoleCommand(items[0].data(), items[0].size);
+    if (!cmd)
         return g_origExecute(manager, out, args);
     std::string arg;
     for (int i = 1; i < count; ++i) {
@@ -665,14 +847,71 @@ game::ConsoleResult* __fastcall ExecuteHook(void* manager, game::ConsoleResult* 
             arg += ' ';
         arg.append(items[i].data(), items[i].size);
     }
-    std::string reply;
-    if (static_cast<uint8_t*>(manager)[g_bench.consoleLockedFlag]) {
-        return Reply(out, false,
-                     bench ? "sef_bench: not available in multiplayer or ironman"
-                           : "sef_spawn: not available in multiplayer or ironman");
+    if (!cmd->allowWhenLocked && static_cast<uint8_t*>(manager)[g_bench.consoleLockedFlag]) {
+        return Reply(out, false, cmd->name + ": not available in multiplayer or ironman");
     }
-    bool ok = bench ? BenchCommand(arg, reply) : SpawnCommand(arg, reply);
+    std::string reply;
+    const bool ok = g_hubs.RunConsoleCommand(cmd, arg.c_str(), {&SetConsoleReplyString, &reply});
     return Reply(out, ok, reply);
+}
+
+// [speed] smooth_fleet_loop: MicroUpdate's serial loop over fleets (targeting, then
+// CFleet::MicroUpdateSerial) has no frame checkpoint, so a micro tick during big wars draws nothing
+// for 50-100 ms. After each fleet's MicroUpdateSerial the game's own RenderFrameIfNeeded may draw
+// one, as MicroUpdate already does every 1,000 ships in its next loop. At that point no worker task
+// runs (the targeting parallel-for has joined) and the loop's containers are MicroUpdate's own
+// statics, which no frame reads. Single player only. See re/smooth_ui_461.md.
+using FleetSerialFn = uint64_t(__fastcall*)(uint8_t* fleet, void* participants);
+using RenderIfNeededFn = void(__fastcall*)(uint8_t* state, uint64_t force);
+FleetSerialFn g_origFleetSerial = nullptr;
+RenderIfNeededFn g_renderIfNeeded = nullptr;
+uint8_t** g_currentIdler = nullptr;
+LONGLONG g_fleetLoopGate = 0; // QPC ticks since the last frame before asking the game
+devstats::Counter g_fleetLoopChecks, g_fleetLoopFrames;
+
+uint64_t __fastcall FleetSerialHook(uint8_t* fleet, void* participants) {
+    const uint64_t result = g_origFleetSerial(fleet, participants);
+    if (!g_inTurnTick || g_renderDepth != 0 || !g_hubs.ShouldRenderFrame() ||
+        GetCurrentThreadId() != g_mainThread)
+        return result;
+    // Ask the game at most once per millisecond: its own gate (the refresh interval) is usually
+    // longer than ours, and one fleet takes microseconds.
+    static LONGLONG nextCheck = 0;
+    const LONGLONG now = Now();
+    if (now - g_lastFrame < g_fleetLoopGate || now < nextCheck)
+        return result;
+    uint8_t* idler = *g_currentIdler;
+    uint8_t* state = *g_bench.gameState;
+    if (!idler || !state || idler[g_bench.idlerMultiplayer])
+        return result;
+    ++g_fleetLoopChecks;
+    const LONGLONG before = g_lastFrame;
+    g_renderIfNeeded(state, 0); // the game's gates: smoothing on, in a tick, a frame due
+    if (g_lastFrame != before)
+        ++g_fleetLoopFrames;
+    else
+        nextCheck = now + g_qpcFreq.QuadPart / 1000;
+    return result;
+}
+
+void InstallSmoothFleetLoop(const locate::Image& img) {
+    std::string error;
+    locate::TickPhaseCalls phases;
+    locate::FleetLoopCall loop;
+    if (!locate::LocateTickPhases(g_bench, phases, error) || !locate::LocateFleetLoop(img, phases, loop, error)) {
+        Log(LogLevel::Error, "smooth_fleet_loop", "%s; off", error.c_str());
+        return;
+    }
+    g_renderIfNeeded = reinterpret_cast<RenderIfNeededFn>(phases.renderIfNeeded);
+    g_currentIdler = reinterpret_cast<uint8_t**>(locate::RelTarget(g_bench.renderFrame + 29, g_bench.renderFrame + 33));
+    g_origFleetSerial = reinterpret_cast<FleetSerialFn>(locate::RelTarget(loop.serialCall + 1, loop.serialCall + 5));
+    g_fleetLoopGate = g_qpcFreq.QuadPart * 4 / 1000;
+    if (!RedirectCall(loop.serialCall, &FleetSerialHook)) {
+        Log(LogLevel::Error, "smooth_fleet_loop", "could not redirect MicroUpdateSerial; off");
+        return;
+    }
+    Log(LogLevel::Info, "smooth_fleet_loop", "on: a frame may be drawn after each fleet in MicroUpdate (call +%llX)",
+        Rva(loop.serialCall));
 }
 
 // [speed] of stellaris-engine-fixes.ini next to this DLL; the defaults when it is missing.
@@ -680,6 +919,7 @@ void ReadPacingSettings(HMODULE self) {
     int ms = IniInt(self, "speed", "in_tick_frame_ms", g_pacing.inTickFrameMs);
     g_pacing.inTickFrameMs = (std::max)(0, (std::min)(ms, 1000));
     g_pacing.batchTicks = IniOn(self, "speed", "batch_ticks", g_pacing.batchTicks);
+    g_pacing.smoothFleetLoop = IniOnLogged(self, "speed", "smooth_fleet_loop", false, "smooth_fleet_loop");
 }
 
 void ArmAutoBench(HMODULE self, const locate::Image& img) {
@@ -688,8 +928,9 @@ void ArmAutoBench(HMODULE self, const locate::Image& img) {
         return;
     g_autoBench.warmupDays = IniInt(self, "benchmark", "warmup_days", 0);
     g_autoBench.saveDate = IniInt(self, "benchmark", "save_date_hours", 0);
-    if (g_autoBench.days < 1 || g_autoBench.days > 3600 || g_autoBench.warmupDays < 0 ||
-        g_autoBench.warmupDays > 360 || g_autoBench.saveDate < 43800000 || g_autoBench.saveDate > INT_MAX - 24 * 3960) {
+    const int64_t end = g_autoBench.saveDate + 24LL * (int64_t{g_autoBench.days} + g_autoBench.warmupDays);
+    if (g_autoBench.days < 1 || g_autoBench.warmupDays < 0 || g_autoBench.warmupDays > 360 ||
+        g_autoBench.saveDate < 43800000 || end > INT_MAX) {
         FailAutoBench("invalid benchmark days, warm-up days or save date");
         return;
     }
@@ -708,6 +949,58 @@ void ArmAutoBench(HMODULE self, const locate::Image& img) {
         FailAutoBench("invalid benchmark run count");
         return;
     }
+    if (IniOn(self, "benchmark", "script_profiler", false) &&
+        !(g_autoBench.scriptProfiler = locate::LocateScriptProfiler(img, error))) {
+        FailAutoBench(error.c_str());
+        return;
+    }
+    g_autoBench.observe = IniOn(self, "benchmark", "observe", false);
+    if (g_autoBench.observe) {
+        uint8_t *effectCommand = nullptr, *readExecute = nullptr;
+        if (!locate::LocateEffectCommand(img, g_bench.gameState, &effectCommand, &readExecute, error) ||
+            !locate::LocateLocalObserved(img, readExecute, g_autoBench.observed, error)) {
+            FailAutoBench(error.c_str());
+            return;
+        }
+    }
+    const int checkpoints = IniInt(self, "benchmark", "checkpoints", 0);
+    if (checkpoints < 0 || checkpoints > 1000 || (checkpoints && runs != 1)) {
+        FailAutoBench("invalid checkpoint count for a single-save run");
+        return;
+    }
+    if (checkpoints) {
+        int32_t previous = g_autoBench.saveDate + 24 * g_autoBench.warmupDays;
+        for (int i = 1; i <= checkpoints; ++i) {
+            char key[32];
+            sprintf_s(key, "checkpoint_hours_%d", i);
+            const int32_t date = IniInt(self, "benchmark", key, 0);
+            if (date <= previous || date > end || (date - g_autoBench.saveDate) % 24 != 0) {
+                FailAutoBench("invalid or out-of-order checkpoint date");
+                return;
+            }
+            g_autoBench.checkpoints.push_back(date);
+            previous = date;
+        }
+        uint8_t* dump = locate::LocateGamestateDump(img, error);
+        g_autoBench.startSave = dump ? locate::FindOne(img, "CSaveGameTaskManager::StartSaveToPath",
+                                                       locate::kStartSaveToPath, error) : nullptr;
+        if (!g_autoBench.startSave) {
+            FailAutoBench(error.c_str());
+            return;
+        }
+        // The dump command reads the same save manager that serves the standard packed save path.
+        const auto reads = locate::FindAll(dump, dump + locate::Parse(locate::kDumpGamestate).size(),
+            locate::Parse("48 8B 05 ?? ?? ?? ?? 48 8B 88 ?? ?? ?? ?? 48 85 C9"), 2);
+        uint8_t* global = locate::RelTarget(g_bench.renderFrame + 29, g_bench.renderFrame + 33);
+        if (reads.size() != 1 || locate::RelTarget(reads[0] + 3, reads[0] + 7) != global ||
+            (g_autoBench.saveManagerOffset = locate::Disp32(reads[0] + 10)) <= 0) {
+            FailAutoBench("the save manager locator disagrees with the in-game idler");
+            return;
+        }
+        g_autoBench.currentIdler = reinterpret_cast<uint8_t**>(global);
+        Log(LogLevel::Info, "sef_auto_bench", "checkpoints=%d save_manager=+0x%x start_save=+%llX",
+            checkpoints, g_autoBench.saveManagerOffset, Rva(g_autoBench.startSave));
+    }
     if (runs > 1) {
         if (!locate::LocateBenchReload(img, g_autoBench.reload, error)) {
             FailAutoBench(error.c_str());
@@ -718,7 +1011,7 @@ void ArmAutoBench(HMODULE self, const locate::Image& img) {
             char key[32];
             sprintf_s(key, "save_date_hours_%d", i);
             int date = IniInt(self, "benchmark", key, 0);
-            if (date < 43800000 || date > INT_MAX - 24 * 3960) {
+            if (date < 43800000 || date > INT_MAX - (end - g_autoBench.saveDate)) {
                 FailAutoBench("invalid date in the benchmark save queue");
                 return;
             }
@@ -758,17 +1051,26 @@ void InstallBench(HMODULE self, const locate::Image& img) {
         {"CConsoleCmdManager::Execute", g_bench.execute, locate::kConsoleExecuteStolenBytes,
          reinterpret_cast<void*>(&ExecuteHook), reinterpret_cast<void**>(&g_origExecute)},
     };
+    const uint32_t groupId = g_hooks.BeginGroup("ticks");
     for (Hook& h : hooks) {
-        uint8_t* tramp = InstallJumpHook(h.target, h.stolen, h.hook);
-        if (!tramp) {
-            // The hooks already in place pass everything through with pacing off.
+        if (!RegisterJumpHook("ticks", h.target, h.stolen, h.hook, h.orig, hooks::Role::Around, hooks::kFlagNone, 0,
+                              groupId)) {
+            g_hooks.AbortGroup(groupId);
             Log(LogLevel::Error, "ticks", "failed to hook %s; tick pacing and the sef_bench command are off", h.what);
-            g_pacing = PacingSettings{0, false};
+            g_pacing = PacingSettings{0, false, false};
             return;
         }
-        *h.orig = tramp;
     }
+    g_frameHubStaged = true;
+    g_turnTickHubStaged = true;
+    g_renderFrameHubStaged = true;
+    g_consoleHubStaged = true;
+    g_hubs.RegisterConsoleCommand("sef_bench", "sef_bench", &BenchCommandCb, nullptr, false);
+    g_hubs.SubscribeFrame("auto_bench", &AutoBenchFrameCb, nullptr, -50);
+    g_hubs.SubscribeFrame("sef_bench", &BenchFrameCb, nullptr, -40);
     g_minFrameGap = g_qpcFreq.QuadPart * g_pacing.inTickFrameMs / 1000;
+    if (g_pacing.smoothFleetLoop)
+        InstallSmoothFleetLoop(img);
     ArmAutoBench(self, img);
     Log(LogLevel::Info, "ticks",
         "hooks installed; frames inside ticks %s%d ms, tick batching at the fastest speed %s; console command sef_bench",

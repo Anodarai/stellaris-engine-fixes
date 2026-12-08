@@ -4,7 +4,7 @@ Edit `stellaris-engine-fixes.ini` beside `winmm.dll` in the game folder, then re
 
 **Multiplayer has not been tested at all, and everything else has had limited testing.** The descriptions below explain the implemented behavior, including experimental options, without guaranteeing compatibility with every game version, save or combination of mods.
 
-The default configuration enables interface improvements, performance changes, the replacement memory allocator, script storage and the update check. All AI, numeric and galaxy fixes are disabled, as are headless mode, verification modes, large-page allocation and multiplayer script storage. Keep the section headers when editing, because settings such as `enabled` have different meanings in different sections.
+The default configuration enables interface improvements, performance changes, the replacement memory allocator, AI fixes, numeric fixes, the fleet automation options, script storage, log retention and the update check. Gameplay changes, galaxy fixes, modded achievements, headless mode, verification modes, large-page allocation and multiplayer script storage are disabled. Before 0.4.1 the AI and numeric fixes were off by default; an INI kept from an earlier release (or merged by the updater) keeps the values you had. Keep the section headers when editing, because settings such as `enabled` have different meanings in different sections.
 
 ## Interface — `[interface]`
 
@@ -15,10 +15,11 @@ The default configuration enables interface improvements, performance changes, t
 | `trade_amount_entry` | `1` | Alt-click an amount or its **+** or **−** button in an empire deal or the market's monthly trade window to enter an amount in the game's text popup. The input receives keyboard focus automatically. |
 | `planet_queue_first` | `1` | Ctrl-click when adding planet construction to place the new item at the front of that planet's queue. This shortcut is disabled in multiplayer. |
 | `text_selection` | `1` | Enables Ctrl+A to select all text and left-button drag to select part of it. Password boxes use keyboard selection. |
-| `starbase_templates` | `1` | Adds the Templates panel to owned stations in single player. Requires `[script_storage] enabled=1`. The optional launcher mod [styles the panel](../README.md#starbase-templates-ui). |
-| `starbase_autoupgrade` | `1` | Adds a per-starbase toggle for monthly defense platform upgrades. Requires `starbase_templates=1` and single player. |
-| `shipyard_reinforce_toggle` | `1` | Adds a per-shipyard checkbox that controls whether automatic fleet reinforcement can use it. Requires `starbase_templates=1` and single player. |
-| `ship_design_library` | `1` | Adds the Design Library button to the ship designer. Requires `starbase_templates=1` and `[script_storage] enabled=1`. Saving and deleting library entries are available in single player. The button and panel positions come from the optional [launcher mod](../README.md#ship-design-library-ui); the former `ship_design_library_x` and `ship_design_library_y` settings are no longer read. |
+| `starbase_templates` | `1` | Adds the Templates panel to owned stations in single player. Requires `[script_storage] enabled=1`. The optional launcher mod [styles the panel](DETAILS.md#optional-launcher-mods). |
+| `starbase_autoupgrade` | `1` | Adds a per-starbase toggle for monthly defense platform upgrades. Requires `[script_storage] enabled=1` and single player. |
+| `shipyard_reinforce_toggle` | `1` | Adds a per-shipyard checkbox that controls whether automatic fleet reinforcement can use it. Requires `[script_storage] enabled=1` and single player. |
+| `ship_design_library` | `1` | Adds the Design Library button to the ship designer. Requires `[script_storage] enabled=1`. Saving and deleting library entries are available in single player. The button and panel positions come from the optional [launcher mod](DETAILS.md#optional-launcher-mods); the former `ship_design_library_x` and `ship_design_library_y` settings are no longer read. |
+| `outliner_wars` | `1` | Adds a **Wars** group at the top of the outliner's Overview tab: one block per war (war exhaustion, battles, enemy fleets in or heading to your territory, planets invaded or bombarded, occupied systems and planets, unheld claims, recent battles) and a **Hostile** block for enemies you are not at war with. Click a war's title to collapse or expand it, anything else to centre the camera on it. Display only, refreshed once a second; the optional `sef_outliner_wars_ui_*` launcher mods give it one-line rows. The group can't be moved or hidden in the game's outliner options; turn it off here. |
 
 Fleet and megastructure outliner sorting currently have no individual configuration switches. They remain enabled while the DLL is installed and their required hooks are available.
 
@@ -30,13 +31,12 @@ The replacement allocator changes how the game obtains and releases memory. Larg
 |---|---:|---|
 | `enabled` | `1` | Replaces the game's memory allocator with mimalloc at startup. Set this to `0` to retain the game's allocator while keeping the other features enabled. |
 | `reserve_huge_os_pages` | `0` | Amount of memory, in GiB, to reserve at startup using huge pages, with a fallback to smaller large pages. `0` disables the reservation. Reserved memory remains committed to the game until it exits. |
-| `allow_large_os_pages` | `0` | Allows mimalloc to use 2 MiB large pages for other allocations. This also requires `arena_eager_commit` to be `1` or `2`, together with the Windows privilege described below. |
-| `arena_eager_commit` | `0` | Controls when mimalloc commits arena memory. The supplied `0` commits memory as needed; `1` commits whole arenas upfront, which can substantially increase committed memory and pressure on RAM and the page file. Huge-page reservations are committed upfront regardless of this setting. |
+| `allow_large_os_pages` | `0` | Allows mimalloc to use 2 MiB large pages for other allocations, with the Windows privilege described below. Arenas are then committed up front, as large pages must be. With `0`, memory is committed as the game uses it. |
 | `purge_delay` | `10000` | Delay in milliseconds before mimalloc attempts to release unused memory to Windows; the supplied value is 10 seconds. |
 
 Large pages require the Windows **Lock pages in memory** user right. On systems with Local Security Policy, this is under `secpol.msc` → **Local Policies** → **User Rights Assignment**; restart Windows after changing it. Keep reservations below the available physical memory, allowing room for Windows and other programs. Fragmentation can prevent a large reservation even when enough total memory is free, and the startup log records how much was actually reserved. The allocator uses ordinary pages for memory it cannot obtain this way.
 
-Additional mimalloc options can be added to this section using their option names without the `MIMALLOC_` prefix. For those forwarded options, an existing matching environment variable takes precedence over the INI value. The mod handles `enabled` and `reserve_huge_os_pages` itself.
+Additional mimalloc options can be added to this section using their option names without the `MIMALLOC_` prefix. For those forwarded options, an existing matching environment variable takes precedence over the INI value. The mod handles `enabled` and `reserve_huge_os_pages` itself. Don't add `arena_eager_commit=1`: it commits whole arenas up front, which in one game meant 16 GB committed for 7 GB in use.
 
 ## Performance — `[speed]`
 
@@ -46,15 +46,26 @@ These options are intended to reduce repeated work while preserving simulation r
 
 | Setting | Default | Effect |
 |---|---:|---|
-| `in_tick_frame_ms` | `33` | Minimum interval, in milliseconds, between frames drawn from inside the simulation. The default allows roughly 30 such frames per second during long ticks; larger values reduce this rendering work but can make those periods look choppier. `0` restores the game's timing, and values are limited to `0`–`1000`. This is not a general cap on the game's frame rate. |
+| `in_tick_frame_ms` | `0` | Minimum interval, in milliseconds, between frames drawn from inside the simulation. The default `0` keeps the game's own timing. `33` allows roughly 30 such frames per second during long ticks, which was about 9% faster on one measured save but looks choppier. Values are limited to `0`–`1000`. This is not a general cap on the game's frame rate. |
 | `batch_ticks` | `1` | At the fastest game speed, groups the day's ten simulation ticks into two batches instead of the usual five, preserving the boundaries where AI and daily commands are processed. This is disabled in multiplayer. |
 | `fast_intel_lookup` | `1` | Caches cloaking-detection information during each automated-fleet pathfinding search instead of repeatedly scanning the same lists. |
 | `skip_empty_combat_entries` | `1` | Skips creating empty combat records for fleets that have no combat participants, because a missing record already represents the same empty state. |
 | `mega_afford_cache` | `1` | Checks whether an AI empire can afford a megastructure once per placement search instead of repeating the check for each candidate system. |
-| `batch_sidebar_layout` | `0` | Lays out the left sidebar once after its buttons are reinserted each frame, instead of after every button. `0` keeps the game's layout. |
+| `smooth_fleet_loop` | `1` | During big wars a 0.1-day tick can spend 50–100 ms on fleet combat without drawing. This lets the game draw a frame between two fleets there when one is due, as it already does between ships later in the same tick. On a 2450 save, a third fewer frame gaps over 33 ms at no measurable cost; results are unchanged. Single player only. |
+| `batch_sidebar_layout` | `1` | Lays out the left sidebar once after its buttons are reinserted each frame, instead of after every button. `0` keeps the game's layout. |
+| `ai_distance_cache` | `1` | When an AI empire sorts its fleets by distance to a military target, measures each fleet's path once per sort instead of on every comparison. About 6.5% less time per day on a slow late-game save. |
+| `fast_ship_modifiers` | `1` | Every ship stat searches the ship's modifier list twice; both searches now run in one pass, 8 entries at a time (4 without AVX2). |
+| `fast_faction_approval` | `1` | Faction demand approval copied the empire's and the faction's whole modifier lists to read one value; the value is now read in place, about 6 times less work per call. Stellaris 4.6.0 and later. |
+| `design_upkeep_once` | `1` | Computes each economic category's upkeep multipliers once inside a ship design's upkeep evaluation instead of once per component. Exact; helps both the AI and the interface. |
+| `latest_design_cache` | `1` | Caches the latest ship design and design upkeep lookups within per-frame interface updates. Display only; suspended during ticks and queued commands. |
+| `ui_power_cache` | `1` | Caches fleet military power within per-frame interface updates. Display only. |
+| `fleet_upgrade_cache` | `1` | Caches whether the selected fleet's upgrade is affordable for its Upgrade button. Display only. |
+| `cursor_path_cache` | `1` | Caches whether the selected fleets can move to the system under the galaxy cursor, for the cursor and hover indicator. Display only. |
+| `tooltip_cache` | `1` | Reuses the hovered tooltip while the mouse and inputs are idle, for up to `tooltip_cache_ms`. Display only. |
+| `tooltip_cache_ms` | `250` | Maximum age of a cached tooltip, in milliseconds. |
 | `fast_income_target` | `1` | Calculates how many identical rounds the AI's income-target loop needs, avoiding very long pauses in extreme economies. It falls back to the game's loop when the shortcut cannot represent the result safely. The separate `income_target_arithmetic` fix takes precedence when installed. |
 
-The single-player restriction on `batch_ticks` does not also disable `in_tick_frame_ms`, although multiplayer behavior remains untested for the entire mod.
+The single-player restrictions on `batch_ticks` and `smooth_fleet_loop` do not also disable `in_tick_frame_ms`, although multiplayer behavior remains untested for the entire mod.
 
 ### Loading
 
@@ -64,6 +75,12 @@ The single-player restriction on `batch_ticks` does not also disable `in_tick_fr
 | `fast_token_rebuild` | `1` | Extends the script keyword text table with newly discovered entries instead of rebuilding the entire table whenever a keyword is added. |
 | `fast_deferred_unregister` | `1` | Avoids scanning the deferred-reference list when an object is known to have no registered entries. |
 | `skip_modifier_docs` | `1` | Skips generating the modifier reference in `logs/script_documentation/modifiers.log`. Set it to `0` if you need that documentation for mod development. |
+| `fast_modifier_lookup` | `1` | Answers modifier lookups by name from an index kept as the definition list grows, instead of searching the list from the start. About 4 seconds off a load with Gigastructures and Guilli's Planet Modding Framework. With `fast_startup_lookups` on, that setting handles dynamic modifiers and this one the lookups from script. |
+| `fast_startup_lookups` | `1` | Replaces linear scans at startup (modifier definitions, global `@variables`, effect instance removal) with hash tables and a backward scan. |
+| `fast_script_reader` | `1` | Single-pass `$ARGUMENT$` substitution and text replacement, plus (4.6.0+) indexed trait and static modifier lookups. About 0.25 s of a 12.7 s modded 4.6.1 load. |
+| `fast_log_newlines` | `1` | Converts the game's log newlines in one linear pass instead of a quadratic loop. Same log contents; helps most with `skip_modifier_docs=0`. |
+| `fast_save_format` | `1` | Formats the eight integer and fixed-point formats the save writer uses with plain integer code instead of the C runtime's `printf`. Checked against the C runtime at startup; saves are byte-identical. |
+| `fast_save_writer` | `1` | Writes save text directly into the save buffer without temporary tokens, per-tab writes or repeated string scans. Saves are byte-identical; autosave hitches are nearly halved. |
 
 ### Verification modes
 
@@ -77,28 +94,30 @@ These switches add checks to their corresponding enabled performance feature and
 | `fast_file_lookups_verify` | `0` | Checks cached missing-file answers against the file system and uses the file system's answer. |
 | `fast_token_rebuild_verify` | `0` | Runs the game's full keyword-table rebuild on every sixteenth incremental call and compares the resulting strings. |
 | `fast_deferred_unregister_verify` | `0` | Checks proposed skips against the actual deferred-reference list and calls the original unregister operation if a supposedly absent entry is found. |
+| `ai_distance_verify`, `fast_ship_modifiers_verify`, `fast_faction_approval_verify`, `fast_modifier_lookup_verify`, `fast_startup_lookups_verify`, `fast_script_reader_verify`, `design_upkeep_once_verify`, `latest_design_cache_verify`, `fleet_upgrade_cache_verify`, `cursor_path_cache_verify`, `tooltip_cache_verify` | `0` | Also run the game's own code for each answer, use the game's answer and log any difference. |
 
 The console command `sef_bench [seconds]` measures game-day throughput and time spent in simulation and rendering. It is unavailable in Ironman and multiplayer; command details and log formats are in [Development and diagnostics](development.md).
 
 ## Numeric fixes — `[numeric_fixes]`
 
-All settings in this section default to `0`. These fixes address selected overflow paths that can become relevant with very large values, particularly in heavily modded games. With the exception of `military_power_display`, they can change simulation results and enter the mod's settings checksum when enabled.
+All settings in this section default to `1` from 0.4.1 (`0` before). These fixes address selected overflow paths that can become relevant with very large values, particularly in heavily modded games. Ordinary values are computed exactly as before; results change only where the game's own arithmetic would overflow. With the exception of `military_power_display`, they enter the mod's settings checksum when enabled.
 
 The fixes preserve the save format, but changed resource totals, calculations and resulting decisions can be saved normally. They do not enlarge every engine field or repair values already corrupted in a save, and they do not cover every arithmetic operation in Stellaris. Where a result cannot fit its existing storage, the applicable fix limits it to the representable range; paired fleet health totals may instead be scaled together to preserve their ratio.
 
 | Setting | Default | Effect and scope |
 |---|---:|---|
-| `income_target_arithmetic` | `0` | Uses exact recursive income-target sums and scaling-round counts, including optional scaling plans, then limits values when returning a resource table. It supersedes `fast_income_target` and stops unreachable mixed-sign targets after one scaling round, which changes those formerly nonterminating cases. |
-| `income_production_arithmetic` | `0` | Keeps parallel income and category sums in a wider representation until their production passes are combined. This covers the production additions and the associated reads, resets and drains. |
-| `income_forecast_arithmetic` | `0` | Protects forecast calculations for income plus projected production minus upkeep, along with differences between forecast targets. It does not replace `income_production_arithmetic`. |
-| `resource_amount_rounding` | `0` | Prevents whole-unit amounts passed into resource addition and related situations from wrapping at the signed 32-bit boundary, such as amounts above 2,147,483,647. It preserves normal resource caps and fractional truncation, but does not by itself protect later additions, conversions or income calculations. |
-| `fixed_point_conversion` | `0` | Prevents narrowing to 32 bits in the binary-to-decimal fixed-point conversion helper and the fleet/technology conversions used for base diplomatic weight. It preserves fractional rounding and limits results at the signed 64-bit boundary, without covering later weight multipliers or every display conversion. |
-| `fleet_power_arithmetic` | `0` | Protects fleet-power sums, health-weighted power calculations and country totals, together with ship-power calculations, damage/component inputs and relevant ship-design caches. Results are limited when written back to the game's existing fields. |
-| `resource_multiplication` | `0` | Protects signed fixed-point multiplication through `CResourceTable::MultResource`, limiting the result after division. It does not cover separate inlined economic calculations or stockpile additions. |
-| `stockpile_arithmetic` | `0` | Protects single and batch stockpile additions/removals and resource conversion before the game's normal capacity handling. It also covers whole-unit rounding and removal at the signed 64-bit minimum. Changes for resources outside the stockpile table are skipped and counted. After a batch arithmetic fault, slot checks remain active; a batch with an invalid slot, or whose check faults, is skipped as a whole. |
-| `military_power_display` | `0` | Keeps large military-power values in the game's 64-bit abbreviated-number formatting path while retaining ordinary formatting, boss labels and colors. This changes the display only, does not correct the underlying power calculation, and is excluded from the settings checksum. |
-| `diplomatic_weight_arithmetic` | `0` | Protects base and final diplomatic weight, component/modifier totals, economic and technology scores, job weights and favor loans. It also covers vote sums, federation decisions and affected tooltip values, while retaining the game's final nonnegative limit. This option also installs the shared `fixed_point_conversion` fix even if that separate switch is `0`. |
-| `fleet_stat_arithmetic` | `0` | Protects maximum hull, armor and shield calculations and their fleet totals. When current and maximum totals cannot both fit, it scales the pair together to preserve the health ratio; ordinary totals retain their original values. |
+| `income_target_arithmetic` | `1` | Uses exact recursive income-target sums and scaling-round counts, including optional scaling plans, then limits values when returning a resource table. It supersedes `fast_income_target` and stops unreachable mixed-sign targets after one scaling round, which changes those formerly nonterminating cases. |
+| `income_production_arithmetic` | `1` | Keeps parallel income and category sums in a wider representation until their production passes are combined. This covers the production additions and the associated reads, resets and drains. |
+| `income_forecast_arithmetic` | `1` | Protects forecast calculations for income plus projected production minus upkeep, along with differences between forecast targets. It does not replace `income_production_arithmetic`. |
+| `resource_amount_rounding` | `1` | Prevents whole-unit amounts passed into resource addition and related situations from wrapping at the signed 32-bit boundary, such as amounts above 2,147,483,647. It preserves normal resource caps and fractional truncation, but does not by itself protect later additions, conversions or income calculations. |
+| `fixed_point_conversion` | `1` | Prevents narrowing to 32 bits in the binary-to-decimal fixed-point conversion helper and the fleet/technology conversions used for base diplomatic weight. It preserves fractional rounding and limits results at the signed 64-bit boundary, without covering later weight multipliers or every display conversion. |
+| `fleet_power_arithmetic` | `1` | Protects fleet-power sums, health-weighted power calculations and country totals, together with ship-power calculations, damage/component inputs and relevant ship-design caches. Results are limited when written back to the game's existing fields. |
+| `resource_multiplication` | `1` | Protects signed fixed-point multiplication through `CResourceTable::MultResource`, limiting the result after division. It does not cover separate inlined economic calculations or stockpile additions. |
+| `stockpile_arithmetic` | `1` | Protects single and batch stockpile additions/removals and resource conversion before the game's normal capacity handling. It also covers whole-unit rounding and removal at the signed 64-bit minimum. Changes for resources outside the stockpile table are skipped and counted. After a batch arithmetic fault, slot checks remain active; a batch with an invalid slot, or whose check faults, is skipped as a whole. |
+| `military_power_display` | `1` | Keeps large military-power values in the game's 64-bit abbreviated-number formatting path while retaining ordinary formatting, boss labels and colors. This changes the display only, does not correct the underlying power calculation, and is excluded from the settings checksum. |
+| `diplomatic_weight_arithmetic` | `1` | Protects base and final diplomatic weight, component/modifier totals, economic and technology scores, job weights and favor loans. It also covers vote sums, federation decisions and affected tooltip values, while retaining the game's final nonnegative limit. This option also installs the shared `fixed_point_conversion` fix even if that separate switch is `0`. |
+| `fleet_stat_arithmetic` | `1` | Protects maximum hull, armor and shield calculations and their fleet totals. When current and maximum totals cannot both fit, it scales the pair together to preserve the health ratio; ordinary totals retain their original values. |
+| `script_math_remainder` | `1` | In inline script math, `@[ x % 0 ]` gives `0` instead of crashing the game while it loads, and `x % -1` gives `0` instead of crashing for the most negative `x`. Remainders by zero are counted and logged as a warning. Changes results only where the game would crash. |
 
 ## Script storage — `[script_storage]`
 
@@ -113,24 +132,26 @@ Multiplayer storage has not been tested in a multiplayer game. Its implementatio
 
 ## AI behavior — `[ai_fixes]`
 
-Every AI option defaults to `0` because these changes affect how AI empires play. They preserve the save format, while their effects on the ongoing game can appear in subsequent saves. Enabled options are included in the settings checksum by default; multiplayer remains entirely untested.
+From 0.4.1 the AI options are on in the supplied INI (they were `0` before), except the experimental `ai_design_random_sections`; `0` keeps the game's behavior for any of them. They change how AI empires play. They preserve the save format, while their effects on the ongoing game can appear in subsequent saves. Enabled options are included in the settings checksum by default; multiplayer remains entirely untested.
 
 | Setting | Default | Effect |
 |---|---:|---|
-| `build_plan_keep` | `0` | Keeps a planet build plan until the AI replaces it the following month, rather than discarding it after the first weekly pass. Items whose planets are unavailable or already building something move to the end so other items can be attempted. |
-| `build_plan_skip_unaffordable` | `0` | Lets the weekly build-plan pass continue after an item it cannot order, including an unaffordable item. This can make the AI buy cheaper items instead of saving for the highest-priority one. |
-| `opportunist_wars` | `0` | Makes opportunist AI empires account for a prospective target's existing enemies when considering war, adding half those enemies' fleet power to the AI's side of the comparison. |
-| `war_distance_slope` | `0` | Applies the war-declaration distance penalty per jump beyond the configured threshold, instead of calculating it from the whole distance and immediately reaching the minimum score with the normal defines. |
-| `war_plan_check` | `0` | Checks the game's declaration rules before preparing for war and while a war plan is active. Cancelling an invalid plan requests a military-strategy refresh so local hostiles can become targets again. |
-| `boss_threat_floor` | `0` | Uses a hostile boss's cached fleet power when it exceeds the game's `BOSS_MILITARY_POWER` estimate, so a stronger boss is not treated as having only that fixed amount of power. |
+| `build_plan_keep` | `1` | Keeps a planet build plan until the AI replaces it the following month, rather than discarding it after the first weekly pass. Items whose planets are unavailable or already building something move to the end so other items can be attempted. |
+| `build_plan_skip_unaffordable` | `1` | Lets the weekly build-plan pass continue after an item it cannot order, including an unaffordable item. This can make the AI buy cheaper items instead of saving for the highest-priority one. |
+| `opportunist_wars` | `1` | Makes opportunist AI empires account for a prospective target's existing enemies when considering war, adding half those enemies' fleet power to the AI's side of the comparison. |
+| `war_distance_slope` | `1` | Applies the war-declaration distance penalty per jump beyond the configured threshold, instead of calculating it from the whole distance and immediately reaching the minimum score with the normal defines. |
+| `war_plan_check` | `1` | Checks the game's declaration rules before preparing for war and while a war plan is active. Cancelling an invalid plan requests a military-strategy refresh so local hostiles can become targets again. |
+| `boss_threat_floor` | `1` | Uses a hostile boss's cached fleet power when it exceeds the game's `BOSS_MILITARY_POWER` estimate, so a stronger boss is not treated as having only that fixed amount of power. |
 | `truce_war_divisor` | `0` | Sets the divisor applied to the AI's chance of preparing for war when it has a truce with any country. `0` keeps the game's define; a positive integer overrides it. `4` matches the unmodified define, lower positive values weaken the penalty, and `1` removes this division penalty without removing truce rules. |
-| `expansion_refresh_monthly` | `0` | Keeps the AI's colonisation and expansion-related target lists on a monthly refresh throughout the game, instead of switching to yearly refreshes after the initial period. The affected data also includes exploration, stations, outposts and terraforming. |
-| `ai_schedule_from_date` | `0` | Ties weekly, monthly and yearly AI updates to the game date and country ID, preventing their schedule from shifting whenever a save is loaded. |
-| `ai_random_from_save` | `0` | Restores the AI's saved random stream without requiring the `-loadrandomseed` launch option, instead of restarting it at the country ID. This is specific to the AI's stream and does not independently restore every random generator in the game. |
-| `colonizer_idle_days` | `0` | After an AI colony ship has been idle for this many game days, it stops blocking construction of another colony ship. `0` keeps the game's behavior; the supplied comments suggest `180` as a starting value. The normal ship/queued-ship cap relative to available targets remains, but additional idle ships can accumulate. |
-| `constructor_idle_days` | `0` | After this many game days without finding work, an AI construction ship searches with half the normal distance penalty; after twice that time, it searches with no distance penalty. It still considers only targets on the AI's existing lists. `0` keeps the game's behavior; the supplied comments suggest `60` as a starting value. |
-| `unassigned_fleets_all` | `0` | Lets the AI's weekly pass over military fleets with no task reach all of them. The game stops that pass at the first fleet with no ships or no system, such as a science ship in an astral rift, so the fleets after it are not repaired, merged or grouped, sometimes for months. |
-| `survey_blacklist_monthly` | `0` | Clears the list of systems that AI science ships could not survey each month instead of each year, allowing previously blocked systems to be reconsidered sooner. It applies to all listed systems, whether or not the AI has current intel. |
+| `expansion_refresh_monthly` | `1` | Keeps the AI's colonisation and expansion-related target lists on a monthly refresh throughout the game, instead of switching to yearly refreshes after the initial period. The affected data also includes exploration, stations, outposts and terraforming. |
+| `ai_schedule_from_date` | `1` | Ties weekly, monthly and yearly AI updates to the game date and country ID, preventing their schedule from shifting whenever a save is loaded. |
+| `ai_random_from_save` | `1` | Restores the AI's saved random stream without requiring the `-loadrandomseed` launch option, instead of restarting it at the country ID. This is specific to the AI's stream and does not independently restore every random generator in the game. |
+| `colonizer_idle_days` | `180` | After an AI colony ship has been idle for this many game days, it stops blocking construction of another colony ship. `0` keeps the game's behavior. The normal ship/queued-ship cap relative to available targets remains, but additional idle ships can accumulate. |
+| `constructor_idle_days` | `60` | After this many game days without finding work, an AI construction ship searches with half the normal distance penalty; after twice that time, it searches with no distance penalty. It still considers only targets on the AI's existing lists. `0` keeps the game's behavior. |
+| `unassigned_fleets_all` | `1` | Lets the AI's weekly pass over military fleets with no task reach all of them. The game stops that pass at the first fleet with no ships or no system, such as a science ship in an astral rift, so the fleets after it are not repaired, merged or grouped, sometimes for months. |
+| `survey_blacklist_monthly` | `1` | Clears the list of systems that AI science ships could not survey each month instead of each year, allowing previously blocked systems to be reconsidered sooner. It applies to all listed systems, whether or not the AI has current intel. |
+| `navy_count_queued_new_ships` | `1` | Ships in an AI's construction queue count toward what it wants of their size even before it owns one. The game counts them only from the first finished ship, so an AI orders its first titan, colossus or battleships again while the first are still being built. |
+| `ai_design_random_sections` | `0` | When an AI designs a ship, its sections are picked at random, as the code intends; the game uses a fixed seed, so every AI design of a size and role gets the same sections. **Experimental:** in one 4.6.1 test the game paused itself a few days in with it on, for a reason not yet found. |
 
 ## Galaxy — `[galaxy]`
 
@@ -140,6 +161,38 @@ Both settings default to `0`. They change simulation results and enter the setti
 |---|---:|---|
 | `spawn_lane_clearance` | `0` | For a system created by `spawn_system` (not `move_system`), connects its hyperlane to the nearest possible system whose lane crosses no other lane and passes no other system within this many map units (`1`–`1000`; `3` is a suggested start). The game's choice stays when it is already clear or when no possible system is. Where the system goes and every random draw stay the game's, and lanes added with `add_hyperlane` are not changed. |
 | `fast_hyperlane_distances` | `0` | Brings the table of hyperlane distances between every two systems up to date instead of rebuilding it, whenever the galaxy has only grown since the last rebuild, as after `spawn_system`. Any other change, such as a removed lane or a loaded game, uses the game's own rebuild. Where two paths are within a few millionths of a map unit, the game's search can settle on either. |
+
+## Gameplay — `[gameplay]`
+
+Every setting here defaults to `0`. They change how the game plays, so each one that is on enters the settings checksum. None writes anything into saves: set it back to `0` and the game's behavior returns.
+
+| Setting | Default | Effect |
+|---|---:|---|
+| `disable_empire_focus` | `0` | Empire focus cards are never achieved, so they give no focus progress or rewards. The cards stay on screen and can be dismissed. The daily check of every empire's cards (0.5–2.5% of a late-game day, mostly the Improve Relations card) is skipped. |
+| `multiplicative_modifiers` | `0` | The keys in `multiplicative_modifier_keys` multiply their sources instead of adding them: −50% and −50% make −75% instead of −100%, and +20% and +20% make +44%. Stacked reductions approach zero without reaching it. Where the game adds several keys together, each key is a product but the keys still add up; a few source groups (a starbase's ship modifiers, a system's job and building modifiers, federation perks) add up among themselves first. Tooltips list each source; the totals are the products. Not yet tested in the game. |
+| `multiplicative_modifier_keys` | `*empire_size*_mult, *_upkeep_mult` | Comma-separated modifier keys for `multiplicative_modifiers`; `*` matches any text. Read at startup. |
+| `modifier_cascade_gate` | `0` | When a country-wide or relay-network modifier node is invalidated, rebuilds it at once and skips cascading to its planets, pops, fleets and ships when its contents did not change (about 90% of invalidations). Roughly halves daily modifier flush work, but a child whose inputs changed without its own invalidation waits for its next one. |
+| `stockpile_decay` | `0` | Stockpiles may exceed their cap. Whatever goes above is added in full, but the part above the cap decays daily and is gone by the 30th, so it can't be carried into the next month. Resources without a cap are unaffected. With it set back to `0`, the excess is cut to the cap on the next change. Run headless; not yet played with the interface. |
+| `stockpile_decay_strength` | `100` | How much faster a larger excess decays, in percent (`0`–`10000`). At `100` an excess 29 times the cap keeps half the share a small one does on the 1st; `0` makes every excess decay evenly to the 30th. |
+
+## Achievements — `[achievements]`
+
+| Setting | Default | Effect |
+|---|---:|---|
+| `allow_modded` | `0` | Achievements can be earned with mods that change the checksum, and with this DLL's checksum settings. At startup the game compares its files' checksum with the vanilla one; this makes its achievement check read "unmodified". The checksum itself is not changed: the main menu still reports it modified and multiplayer compares the real one. Single player, no console cheats and Ironman (where an achievement asks for it) still apply. Changes no results and is not in the settings checksum. Not yet tested in the game. |
+
+## Fleet automation — `[fleet_automation]`
+
+New toggles in the game's fleet automation settings (the gears beside a fleet's **Automate** button), Stellaris 4.6.0 and later. They start unchecked on each fleet; the game keeps them with the fleet's other automation choices, in saves and as a fleet group's default. Their labels are English unless the optional `sef_fleet_automation_text` launcher mod is enabled, which also moves the detailed toggles into an **Options** panel with **Apply to all**. Settings that are on, and a hash of the lists below, enter the settings checksum.
+
+| Setting | Default | Effect |
+|---|---:|---|
+| `science_options` | `1` | Science ships get **Anomalies inside our borders first**, **Easier anomalies first** (lowest level first) and **Skip dangerous dig sites**. |
+| `dangerous_dig_sites` | `rubricator_digsite, broken_world_digsite` | Dig-site types (`common/archaeological_site_types`) that **Skip dangerous dig sites** avoids. Enabled mods can add more in `sef/dangerous_dig_sites.txt` (keys separated by commas or lines, `#` starts a comment). |
+| `military` | `1` | Military fleets get the **Automate** button with the game's **Special projects** toggle, a **Clear** toggle per category below and **Reclaim occupied systems**. A fleet attacks hostiles of the checked categories in the nearest system we own, or goes to the nearest system we own whose starbase another country occupies, only where it is strong enough and not past a system holding enemies it could not beat. |
+| `hostile_power_percent` | `150` | How strong a fleet must be relative to what it would fight, in percent of military power. The same ratio marks the systems on the way it avoids. |
+| `types_amoebas`, `types_crystals`, `types_drones`, `types_tiyanki`, `types_clouds`, `types_other_fauna`, `types_leviathans`, `types_pirates`, `types_marauders` | see the INI | Country types (`common/country_types`) of each **Clear** category. Hostile countries of no listed type, and every country we are at war with, are "hostile empires". Mods can add types in `sef/hostile_types.txt` with lines such as `other_fauna = my_space_whale`. |
+| `army` | `1` | Army fleets get the **Automate** button with **Reclaim our planets** and **Invade enemy planets**. The fleet lands on the nearest planet an enemy controls where its armies win by the game's own check (the one the aggressive stance uses), no enemy fleet is present and no enemy holds the starbase. **Split between planets** splits it across a system's planets and merges it back when the fighting is over. |
 
 ## Headless mode — `[headless]`
 
@@ -179,11 +232,18 @@ The output is written to `stellaris-engine-fixes.log` beside the DLL. See [Devel
 |---|---:|---|
 | `settings_in_checksum` | `1` | Adds enabled gameplay-changing settings to the game's checksum at startup. `0` leaves the checksum unchanged by this mechanism even when those settings differ, removing the intended compatibility check. |
 
-The fingerprint includes nonzero settings in `[numeric_fixes]`, `[ai_fixes]` and `[galaxy]`, except the display-only `military_power_display`. It also includes `[script_storage] multiplayer=1` when storage is enabled. Unknown nonzero keys in the two fixes sections are included as well, so avoid leaving unused experimental settings there. With none of the included settings enabled, this mechanism does not change the game's checksum.
+The fingerprint includes nonzero settings in `[numeric_fixes]`, `[ai_fixes]`, `[galaxy]`, `[gameplay]` and `[fleet_automation]` (with a hash of its lists), except the display-only `military_power_display`. It also includes `[script_storage] multiplayer=1` when storage is enabled. Unknown nonzero keys in the two fixes sections are included as well, so avoid leaving unused experimental settings there. With none of the included settings enabled, this mechanism does not change the game's checksum.
 
 The checksum records configured settings rather than proving that every requested hook installed successfully. Check the startup log for failures, particularly after a game update. Different settings are intended to prevent players from joining the same game, but this behavior and live synchronization still need multiplayer testing.
 
-A changed checksum is expected to affect achievement eligibility, but achievement behavior has not been verified in a live game. An unchanged checksum is likewise not a guarantee of achievement compatibility.
+With the supplied INI the AI, numeric and fleet automation settings are on, so the checksum differs from the vanilla game's and players without the same settings can't join. A changed checksum turns achievements off unless `[achievements] allow_modded=1`, which has not been verified in a live game. An unchanged checksum is likewise not a guarantee of achievement compatibility.
+
+## Logs — `[logging]`
+
+| Setting | Default | Effect |
+|---|---:|---|
+| `keep_logs` | `1` | Each launch starts a new `stellaris-engine-fixes.log` and first moves the previous one to `sefdata\logs\` in the game folder, named after when it was last written (UTC). `0` overwrites the previous log. |
+| `old_logs_limit` | `10` | With `keep_logs=1`, how many old logs `sefdata\logs\` keeps; the oldest are deleted at launch. `0` keeps all. |
 
 ## Updates — `[updates]`
 

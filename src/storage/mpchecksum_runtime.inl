@@ -20,30 +20,30 @@ void __fastcall ChecksumFinalizeHook(uint8_t* checksum) {
 }
 
 void InstallMpChecksum(HMODULE self, const locate::Image& img) {
-    std::string ini = IniPath(self);
-    if (ini.empty())
+    const ini::File& ini = IniFile(self);
+    if (!ini.Exists())
         return; // without an ini every result-changing setting is off
     std::vector<mpchecksum::Setting> settings;
-    std::vector<char> entries(32768);
-    for (const char* section : {"numeric_fixes", "ai_fixes", "galaxy"}) {
-        DWORD n = GetPrivateProfileSectionA(section, entries.data(), static_cast<DWORD>(entries.size()), ini.c_str());
-        if (n >= entries.size() - 2) {
-            Log(LogLevel::Error, "multiplayer", "[%s] is too long to read; its settings are not in the game's checksum",
-                section);
-            continue;
+    for (const char* section : {"numeric_fixes", "ai_fixes", "galaxy", "gameplay"}) {
+        if (const ini::Section* sec = ini.FindSection(section)) {
+            for (const ini::Entry& entry : sec->entries)
+                settings.push_back({section, entry.key, entry.rawValue});
         }
-        mpchecksum::AddSection(section, entries.data(), settings);
     }
     // Storage in multiplayer only works when every player has it: the host's stores are sent as chat commands.
-    mpchecksum::AddScriptStorage(GetPrivateProfileIntA("script_storage", "enabled", 1, ini.c_str()) != 0,
-                                 GetPrivateProfileIntA("script_storage", "multiplayer", 0, ini.c_str()) != 0, settings);
+    mpchecksum::AddScriptStorage(ini.GetInt("script_storage", "enabled", 1) != 0,
+                                 ini.GetInt("script_storage", "multiplayer", 0) != 0, settings);
+    // Automated fleets choose other targets with these on (fleetautomation_runtime.inl, installed first).
+    mpchecksum::AddFleetAutomation(g_faScience, g_faMilitary, g_faArmy, g_faPowerPercent, g_faListsHash, settings);
+    // The keys whose sources multiply (modifiercurve_runtime.inl, installed first).
+    mpchecksum::AddModifierCurve(g_mcOn.load(), g_mcKeysHash, settings);
     g_mpText = mpchecksum::Fingerprint(settings);
     if (g_mpText.empty()) {
         Log(LogLevel::Info, "multiplayer",
             "no setting that changes the game's results is on; the game's checksum is its own");
         return;
     }
-    if (GetPrivateProfileIntA("multiplayer", "settings_in_checksum", 1, ini.c_str()) == 0) {
+    if (ini.GetInt("multiplayer", "settings_in_checksum", 1) == 0) {
         Log(LogLevel::Warn, "multiplayer",
             "settings_in_checksum=0; the game's checksum is its own although these are on: %s. "
             "Players whose settings differ can join each other and may go out of sync",

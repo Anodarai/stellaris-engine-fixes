@@ -3,14 +3,11 @@
 // the views' update hooks that refresh them.
 
 void StarbaseText(uint8_t* button, const std::string& value) {
-    auto text = uinavigation::Text(value);
-    reinterpret_cast<void (*)(uint8_t*, const game::String*, void*)>(g_starbaseButtonText)(button, &text, nullptr);
+    GuiButtonText(button, value);
 }
 
 void StarbaseShowButton(uint8_t* button, bool shown) {
-    if (button)
-        uinavigation::Method<void (*)(uint8_t*)>(button, shown ? starbasetemplates::kButtonShowSlot
-                                                               : starbasetemplates::kButtonHideSlot)(button);
+    GuiButtonShow(button, shown);
 }
 
 // True while the side view shows our panel: same window, our idle mode, and shown.
@@ -51,7 +48,6 @@ const char* StarbaseUnavailable(const starbasetemplates::State& state) {
 
 void StarbaseRowIcon(int row, uint8_t* definition);
 bool StarbaseIconButton(uint8_t* button);
-void StarbasePlaceButton(uint8_t* button, const starbasetemplates::PanelRect& rect);
 
 void StarbaseRefreshControls(uint32_t id, const char* unavailable) {
     using namespace starbasetemplates;
@@ -78,10 +74,34 @@ void StarbaseRefreshControls(uint32_t id, const char* unavailable) {
     const auto now = GetTickCount64();
     auto* c = g_starbaseView->controls;
     auto& e = g_starbaseView->editor;
-    const bool editor = e.mode == StarbaseEditorState::Editor, picker = e.mode == StarbaseEditorState::Picker;
+    const bool editor = e.mode == StarbaseEditorState::Editor, picker = e.mode == StarbaseEditorState::Picker,
+               reserve = e.mode == StarbaseEditorState::Reserve;
     std::vector<std::string> labels;
     std::string pageLabel, status, title;
-    if (editor) {
+    if (reserve) {
+        std::vector<ResourceSnapshot> snapshots;
+        try {
+            if (auto* country = StarbaseLocalCountryPtr())
+                g_starbaseTemplateReader.ReadResources(country, snapshots);
+        } catch (const std::exception&) {
+            snapshots.clear();
+        }
+        auto view = BuildReserveView(g_starbaseReserve, snapshots, e.reserveSelected, e.reservePage, p.geometry.rows,
+                                     p.geometry.rowText, p.geometry.statusText);
+        e.reservePage = view.page;
+        e.reserveSelected = view.selectedKey;
+        for (const auto& row : view.rows)
+            labels.push_back(row.label);
+        e.reserveRows = std::move(view.rows);
+        pageLabel = view.pageLabel;
+        status = view.statusLabel;
+        title = g_starbaseReserve.advanced ? "Reserve: all resources" : "Stockpile reserve";
+        StarbaseText(c[kPanelSave].button, g_starbaseReserve.advanced ? "Simple mode" : "Advanced mode");
+        StarbaseText(c[kPanelSaveGlobal].button, g_starbaseReserve.advanced ? "Clear all" : "Clear");
+        StarbaseText(c[kPanelNew].button, "Set custom...");
+        StarbaseText(c[kPanelEdit].button, g_starbaseReserve.advanced ? "Clear selected" : "Clear");
+        StarbaseText(c[kPanelStop].button, "Back to templates");
+    } else if (editor) {
         e.capacity.Apply(e.levels);
         auto view =
             BuildEditor(e.draft, e.levels, e.modules, e.buildings, e.page, p.geometry.slotRows, p.geometry.rowText);
@@ -97,6 +117,8 @@ void StarbaseRefreshControls(uint32_t id, const char* unavailable) {
                      : Ellipsize(std::string("Editing ") + (e.draft.global ? "[G] " : "[S] ") + e.draft.name,
                                  p.geometry.statusText);
         title = std::string("Edit: ") + kStationKindInfo[std::clamp(e.draft.kind, 0, kStationKinds - 1)].name;
+        StarbaseText(c[kPanelSave].button, "Save");
+        StarbaseText(c[kPanelSaveGlobal].button, "Save global");
         StarbaseText(c[kPanelNew].button, "Level -");
         StarbaseText(c[kPanelEdit].button, "Level +");
         StarbaseText(c[kPanelApply].button, "+ Module slot");
@@ -129,20 +151,26 @@ void StarbaseRefreshControls(uint32_t id, const char* unavailable) {
         title = kStationKindInfo[kind].title;
         if (p.deleteName != g_starbaseSelected || now - p.deleteAt > 4000)
             p.deleteName.clear();
+        StarbaseText(c[kPanelSave].button, "Save");
+        StarbaseText(c[kPanelSaveGlobal].button, "Save global");
         StarbaseText(c[kPanelNew].button, "New");
         StarbaseText(c[kPanelEdit].button, "Edit");
         StarbaseText(c[kPanelApply].button, "Apply");
         StarbaseText(c[kPanelDelete].button, p.deleteName.empty() ? "Delete" : "Click again to delete");
         StarbaseText(c[kPanelStop].button, job ? "Stop plan" : "Stop plan (none)");
+        StarbaseText(c[kPanelReserve].button,
+                     g_starbaseReserveOn ? ReserveButtonLabel(g_starbaseReserve) : "Reserve (n/a)");
     }
-    // The picker has no use for these seven; the other modes relabel the first five.
-    for (int i : {kPanelSave, kPanelSaveGlobal, kPanelApply, kPanelDelete, kPanelStop, kPanelCopyCode, kPanelPasteCode})
+    for (int i : {kPanelSave, kPanelSaveGlobal, kPanelStop})
         StarbaseShowButton(c[i].button, !picker);
+    for (int i : {kPanelApply, kPanelDelete, kPanelCopyCode, kPanelPasteCode})
+        StarbaseShowButton(c[i].button, !picker && !reserve);
+    StarbaseShowButton(c[kPanelReserve].button, !editor && !picker && !reserve && g_starbaseReserveOn);
     // The editor and picker have taller rows than the template list: same buttons, moved and resized.
     if (p.slotRows != (editor || picker)) {
         p.slotRows = editor || picker;
         for (int i = 0; i < kPanelMaxRows; ++i)
-            StarbasePlaceButton(c[kPanelRow0 + i].button, PanelLayout(kPanelRow0 + i, p.geometry, p.slotRows));
+            GuiButtonPlace(c[kPanelRow0 + i].button, PanelLayout(kPanelRow0 + i, p.geometry, p.slotRows));
     }
     // The content mod's rows are left-aligned: indent past the icon in the editor and picker.
     const std::string indent = !g_starbaseSkin.rows ? "" : editor || picker ? "         " : " ";
@@ -153,9 +181,10 @@ void StarbaseRefreshControls(uint32_t id, const char* unavailable) {
             StarbaseText(button, indent + labels[i]);
         StarbaseShowButton(button, i < static_cast<int>(labels.size()));
         if (tint && StarbaseIconButton(button)) {
-            // The selected template, or the picker's current entry, tinted blue.
-            const bool selected = picker ? i < static_cast<int>(e.picks.size()) && e.picks[i].selected
-                                         : !editor && i < static_cast<int>(page.rows.size()) && page.rows[i].selected;
+            // The selected template, the picker's current entry, or the active reserve row, tinted blue.
+            const bool selected = picker    ? i < static_cast<int>(e.picks.size()) && e.picks[i].selected
+                                  : reserve ? i < static_cast<int>(e.reserveRows.size()) && e.reserveRows[i].selected
+                                            : !editor && i < static_cast<int>(page.rows.size()) && page.rows[i].selected;
             const float color[4] = {selected ? 0.55f : 1.0f, selected ? 0.8f : 1.0f, 1.0f, 1.0f};
             reinterpret_cast<void (*)(uint8_t*, const float*)>(g_buttonSetModulate)(button, color);
         }
@@ -187,7 +216,7 @@ void StarbaseRefreshControls(uint32_t id, const char* unavailable) {
     StarbaseText(c[kPanelStatus].button, notice ? p.notice : status);
     if (p.title != title) {
         if (auto* text = uinavigation::Field<uint8_t*>(p.side, kSideTitle))
-            g_textChange(text, title.c_str());
+            g_guiTextChange(text, title.c_str());
         p.title = title;
     }
 }
@@ -238,22 +267,22 @@ bool StarbaseEditorLoad(int kind) {
 void StarbaseRefreshViewCpp(uint8_t* view) {
     try {
         auto* slot = StarbaseSlotOfView(view);
-        if (!g_starbaseTemplatesOn || !slot || starbasetemplates::ReadField<uint8_t*>(view, 0x78) != slot->toggle.root)
+        if (!AnyStarbaseFeatureOn() || !slot || starbasetemplates::ReadField<uint8_t*>(view, 0x78) != slot->root)
             return;
         g_starbaseView = slot;
         const bool starbaseView = slot == &g_starbaseViews[0];
         auto& p = g_starbaseView->panel;
         // Every frame: the side view switched to native content or closed, or a parent show
         // re-showed our hidden buttons. Hide is a no-op for hidden buttons.
-        if (p.built && !(p.open && StarbasePanelVisible(view)))
+        if (g_starbaseTemplatesOn && p.built && !(p.open && StarbasePanelVisible(view)))
             StarbaseHidePanelButtons();
         // CStarbaseDefensesTabController::Setup hands the whole Defenses tab its own tooltip handler
         // (recursively), which has nothing for our icon. Put ours back every frame: one store.
-        if (auto* icon = starbaseView ? g_autoUpgradeToggle.button : nullptr)
+        if (auto* icon = starbaseView && g_autoUpgradeOn ? g_autoUpgradeToggle.button : nullptr)
             uinavigation::Method<uinavigation::PointerMethod>(icon, guislots::Slot(guislots::kSetTooltipHandler))(
                 icon, reinterpret_cast<uint8_t*>(&g_autoUpgradeTooltip));
         // The shipyard checkbox follows the selected starbase every frame (a few field reads).
-        if (starbaseView)
+        if (starbaseView && g_reinforceOn)
             ReinforceRefresh(view);
         const auto now = GetTickCount64();
         if (!p.dirty && now - p.refreshed < 500)
@@ -262,12 +291,18 @@ void StarbaseRefreshViewCpp(uint8_t* view) {
         devstats::Scope perfRefresh(g_perfViewRefresh);
         const auto id =
             starbasetemplates::ReadField<uint32_t>(view, g_starbaseTemplateReader.selection.selectedReference);
-        const auto state = g_starbaseTemplateReader.Snapshot(id);
-        StarbaseUpdateKind(state);
-        const char* unavailable = StarbaseUnavailable(state);
-        if (!unavailable)
-            StarbaseObserveCapacity(state);
-        StarbaseRefreshControls(id, unavailable);
+        if (g_starbaseTemplatesOn) {
+            const auto state = g_starbaseTemplateReader.Snapshot(id);
+            StarbaseUpdateKind(state);
+            const char* unavailable = StarbaseUnavailable(state);
+            if (!unavailable)
+                StarbaseObserveCapacity(state);
+            StarbaseRefreshControls(id, unavailable);
+        } else if (starbaseView && g_autoUpgradeOn) {
+            p.dirty = false;
+            std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
+            StarbaseAutoUpgradeLook(id);
+        }
     } catch (...) {
         StarbaseDisable("exception refreshing the station view");
     }

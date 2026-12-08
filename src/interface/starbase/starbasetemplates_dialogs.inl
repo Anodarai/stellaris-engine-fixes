@@ -3,12 +3,13 @@
 // dialog's accept and destroy hooks, and deleting a template.
 
 void AcceptStarbaseNameImpl(const game::String* text) {
-    if (!g_starbaseDialog || !text)
+    if (!g_starbaseTextDialog.dialog || !text)
         return;
-    g_starbaseDialogError.clear();
+    auto& dialogError = g_starbaseTextDialog.error;
+    dialogError.clear();
     const auto value = starbasetemplates::ReadField<game::String>(text);
     if (!value.size || value.size > 128) {
-        g_starbaseDialogError = "Name must contain 1-128 bytes";
+        dialogError = "Name must contain 1-128 bytes";
         return;
     }
     std::string name(value.size, '\0');
@@ -16,11 +17,11 @@ void AcceptStarbaseNameImpl(const game::String* text) {
         return;
     if (name.find_first_of("\r\n\t") != std::string::npos || name.find('\0') != std::string::npos ||
         name.find_first_not_of(' ') == std::string::npos) {
-        g_starbaseDialogError = "Enter a template name";
+        dialogError = "Enter a template name";
         return;
     }
     if (StarbaseLocalCountry() != g_starbaseDialogOwner) {
-        g_starbaseDialogError = "Game or owner changed; cancel this dialog";
+        dialogError = "Game or owner changed; cancel this dialog";
         return;
     }
     starbasetemplates::State current;
@@ -30,14 +31,14 @@ void AcceptStarbaseNameImpl(const game::String* text) {
     } else {
         current = g_starbaseTemplateReader.Snapshot(g_starbaseDialogId);
         if (!current.valid || current.owner != g_starbaseDialogOwner) {
-            g_starbaseDialogError = "Starbase is no longer available";
+            dialogError = "Starbase is no longer available";
             return;
         }
     }
     std::lock_guard<std::mutex> storeLock(g_storeLock);
     std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
     if (g_starbaseDialogGeneration != g_starbaseSaveGeneration) {
-        g_starbaseDialogError = "Game changed; cancel and save again";
+        dialogError = "Game changed; cancel and save again";
         return;
     }
     auto& library = g_starbaseDialogGlobal ? g_starbaseGlobalLibrary : g_starbaseLocalLibrary;
@@ -45,12 +46,12 @@ void AcceptStarbaseNameImpl(const game::String* text) {
     starbasetemplates::State saved = current;
     saved.built = g_starbaseDialogLayout; // Save the layout from the moment Save was clicked.
     if (!candidate.Save(name, saved) || candidate.library.size() > 4096) {
-        g_starbaseDialogError = "Cannot save template";
+        dialogError = "Cannot save template";
         return;
     }
     auto store = g_starbaseDialogGlobal ? g_globalStore : g_saveStore;
     if (!store.Set(kStarbaseLibraryKey, candidate.Serialize(true))) {
-        g_starbaseDialogError = "Template library is full";
+        dialogError = "Template library is full";
         return;
     }
     if (g_starbaseDialogGlobal) {
@@ -59,7 +60,7 @@ void AcceptStarbaseNameImpl(const game::String* text) {
         WriteGlobalStore();
         if (g_globalStore.Dirty()) {
             g_globalStore = std::move(previous);
-            g_starbaseDialogError = "Could not write template library; retry";
+            dialogError = "Could not write template library; retry";
             return;
         }
     } else {
@@ -178,12 +179,12 @@ void StarbasePasteCode() {
 }
 
 void AcceptStarbaseCodeImpl(const game::String* text) {
-    if (!g_starbaseDialog || !text)
+    if (!g_starbaseTextDialog.dialog || !text)
         return;
-    g_starbaseDialogError.clear();
+    g_starbaseTextDialog.error.clear();
     const auto value = starbasetemplates::ReadField<game::String>(text);
     if (value.size > starbasetemplates::kShareMaxText) {
-        g_starbaseDialogError = "Text is too long for a template code";
+        g_starbaseTextDialog.error = "Text is too long for a template code";
         return;
     }
     std::string code(value.size, '\0');
@@ -192,7 +193,7 @@ void AcceptStarbaseCodeImpl(const game::String* text) {
     starbasetemplates::SharedTemplate shared;
     std::string error;
     if (!starbasetemplates::DecodeShare(code, shared, error)) {
-        g_starbaseDialogError = error;
+        g_starbaseTextDialog.error = error;
         return;
     }
     if (g_starbaseDialogView)
@@ -200,96 +201,111 @@ void AcceptStarbaseCodeImpl(const game::String* text) {
     StarbaseLoadShared(shared);
 }
 
+void AcceptStarbaseReserveImpl(const game::String* text) {
+    if (!g_starbaseTextDialog.dialog || !text)
+        return;
+    g_starbaseTextDialog.error.clear();
+    const auto value = starbasetemplates::ReadField<game::String>(text);
+    if (value.size > 64) {
+        g_starbaseTextDialog.error = "Enter a number (e.g. 500, 2k) or % (e.g. 25%)";
+        return;
+    }
+    std::string input(value.size, '\0');
+    if (value.size > 0 && !starbasetemplates::CopyMemoryChecked(input.data(), value.data(), value.size))
+        return;
+    starbasetemplates::ReserveRule rule;
+    std::string error;
+    if (!starbasetemplates::ParseReserveInput(input, rule, error)) {
+        g_starbaseTextDialog.error = error;
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
+        if (!g_starbaseReserve.SetRule(g_starbaseDialogReserveKey, rule)) {
+            g_starbaseTextDialog.error = "Cannot save reserve rule";
+            return;
+        }
+    }
+    if (g_starbaseDialogView)
+        g_starbaseView = g_starbaseDialogView;
+    const std::string name = starbasetemplates::ResourceDisplayName(g_starbaseDialogReserveKey);
+    StarbaseNotice(rule.Active() ? name + " reserve: " + starbasetemplates::FormatRule(rule)
+                                 : name + " reserve cleared");
+}
+
 void AcceptStarbaseName(void*, const game::String* text) {
     try {
-        if (g_starbaseDialogCode)
+        if (g_starbaseDialogReserve)
+            AcceptStarbaseReserveImpl(text);
+        else if (g_starbaseDialogCode)
             AcceptStarbaseCodeImpl(text);
         else
             AcceptStarbaseNameImpl(text);
     } catch (...) {
-        g_starbaseDialogError = "Unable to read starbase; cancel and retry";
+        g_starbaseTextDialog.error = "Unable to read starbase; cancel and retry";
     }
 }
 
-void StarbaseDialogAcceptHook(uint8_t* dialog) {
-    g_starbaseAcceptOriginal(dialog);
-    // A refused name keeps the dialog open with the reason as its title.
-    const std::string* error = dialog == g_starbaseDialog ? &g_starbaseDialogError
-                               : dialog == g_designDialog ? &g_designDialogError
-                                                          : nullptr;
-    if (error && !error->empty()) {
-        dialog[g_starbaseDialogUi.dialogFinishedOffset] = false;
-        auto title = uinavigation::Text(*error);
-        reinterpret_cast<TradeDialogSetTitle>(g_starbaseDialogUi.setTitle)(dialog, &title);
-    }
-}
-void* StarbaseDialogDestroyHook(void* dialog, unsigned flags) {
-    if (dialog == g_starbaseDialog) {
-        g_starbaseDialog = nullptr;
-        g_starbaseDialogId = UINT32_MAX;
-    }
-    if (dialog == g_designDialog)
-        g_designDialog = nullptr;
-    return g_starbaseDestroyOriginal(dialog, flags);
+void StarbaseDialogDestroyed() {
+    g_starbaseDialogId = UINT32_MAX;
 }
 
 // `draft` saves state.built as given (the editor's layout; state.id names no starbase) under a
 // name that starts as `suggested`.
 void OpenStarbaseName(const starbasetemplates::State& state, bool global, bool draft = false,
                       const std::string& suggested = {}) {
-    if (g_starbaseDialog || g_designDialog)
+    if (GuiAnyTextDialogOpen())
         return;
     static const TextDialogTarget target{AcceptStarbaseName};
-    TextDialogScratch callback;
-    auto title = uinavigation::Text(global ? "Save GLOBAL template (same name replaces)"
-                                           : "Save template with this game (save game to keep)");
+    g_starbaseTextDialog.onDestroy = &StarbaseDialogDestroyed;
     g_starbaseDialogGlobal = global;
     g_starbaseDialogGeneration = g_starbaseSaveGeneration;
-    const std::string initial =
-        !suggested.empty() ? suggested : "Template " + std::to_string(g_starbaseTemplates.library.size() + 1);
-    auto initialText = uinavigation::Text(initial);
-    auto* memory = reinterpret_cast<void* (*)(size_t)>(g_starbaseDialogUi.allocate)(g_starbaseDialogUi.dialogSize);
-    if (!memory)
-        return;
     g_starbaseDialogId = state.id;
     g_starbaseDialogOwner = state.owner;
     g_starbaseDialogLayout = state.built;
     g_starbaseDialogDraft = draft;
     g_starbaseDialogCode = false;
+    g_starbaseDialogReserve = false;
     g_starbaseDialogView = g_starbaseView;
-    g_starbaseDialogError.clear();
-    g_starbaseDialog =
-        reinterpret_cast<uint8_t* (*)(void*, const game::String*, const game::String*, const void*)>(
-            g_starbaseDialogUi.dialogConstructor)(memory, &title, &initialText,
-                                                  TextDialogArg(target, g_starbaseDialogUi.stdFunction, callback));
-    reinterpret_cast<int (*)(void*, void*)>(g_starbaseDialogUi.addUpdateable)(*g_starbaseDialogUi.idler,
-                                                                              g_starbaseDialog);
+    const std::string initial =
+        !suggested.empty() ? suggested : "Template " + std::to_string(g_starbaseTemplates.library.size() + 1);
+    GuiOpenTextDialog(g_starbaseTextDialog,
+                      global ? "Save GLOBAL template (same name replaces)"
+                             : "Save template with this game (save game to keep)",
+                      initial, target);
 }
 
 // The same native dialog, asking for a share code. OK loads it into the editor.
 void OpenStarbaseCode(const std::string& initial) {
-    if (g_starbaseDialog || g_designDialog)
+    if (GuiAnyTextDialogOpen())
         return;
     static const TextDialogTarget target{AcceptStarbaseName};
-    TextDialogScratch callback;
-    auto title = uinavigation::Text("Paste a template code (Ctrl+V), then OK");
-    auto initialText = uinavigation::Text(initial);
-    auto* memory = reinterpret_cast<void* (*)(size_t)>(g_starbaseDialogUi.allocate)(g_starbaseDialogUi.dialogSize);
-    if (!memory)
-        return;
+    g_starbaseTextDialog.onDestroy = &StarbaseDialogDestroyed;
     g_starbaseDialogId = UINT32_MAX;
     g_starbaseDialogOwner = StarbaseLocalCountry();
     g_starbaseDialogGeneration = g_starbaseSaveGeneration;
     g_starbaseDialogDraft = false;
     g_starbaseDialogCode = true;
+    g_starbaseDialogReserve = false;
     g_starbaseDialogView = g_starbaseView;
-    g_starbaseDialogError.clear();
-    g_starbaseDialog =
-        reinterpret_cast<uint8_t* (*)(void*, const game::String*, const game::String*, const void*)>(
-            g_starbaseDialogUi.dialogConstructor)(memory, &title, &initialText,
-                                                  TextDialogArg(target, g_starbaseDialogUi.stdFunction, callback));
-    reinterpret_cast<int (*)(void*, void*)>(g_starbaseDialogUi.addUpdateable)(*g_starbaseDialogUi.idler,
-                                                                              g_starbaseDialog);
+    GuiOpenTextDialog(g_starbaseTextDialog, "Paste a template code (Ctrl+V), then OK", initial, target);
+}
+
+// Native text dialog for setting a resource's minimum stockpile (number or % of max storage).
+void OpenStarbaseReserve(const std::string& resourceKey, const std::string& dialogTitle, const std::string& initial) {
+    if (GuiAnyTextDialogOpen() || resourceKey.empty())
+        return;
+    static const TextDialogTarget target{AcceptStarbaseName};
+    g_starbaseTextDialog.onDestroy = &StarbaseDialogDestroyed;
+    g_starbaseDialogId = UINT32_MAX;
+    g_starbaseDialogOwner = StarbaseLocalCountry();
+    g_starbaseDialogGeneration = g_starbaseSaveGeneration;
+    g_starbaseDialogDraft = false;
+    g_starbaseDialogCode = false;
+    g_starbaseDialogReserve = true;
+    g_starbaseDialogReserveKey = resourceKey;
+    g_starbaseDialogView = g_starbaseView;
+    GuiOpenTextDialog(g_starbaseTextDialog, dialogTitle, initial, target);
 }
 
 // Removes a template from the scope it lives in: the save-specific one when both have the

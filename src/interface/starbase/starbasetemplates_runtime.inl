@@ -76,29 +76,38 @@ void AddStarbaseControlsImpl(uint8_t* view, bool reloaded) {
     }
     // The waystation view is laid out like the starbase view: the same starbase_tab, and its
     // own side view. It gets the Templates button only when its refresh is hooked.
-    const int index = viewName == "starbase_view"                               ? 0
-                      : viewName == "waystation_view" && g_waystationViewUpdate ? 1
-                                                                                : -1;
-    if (!reloaded || !g_starbaseTemplatesOn || index < 0)
+    const int index = viewName == "starbase_view"                                                    ? 0
+                      : viewName == "waystation_view" && g_starbaseTemplatesOn && g_waystationViewUpdate ? 1
+                                                                                                         : -1;
+    if (!reloaded || !AnyStarbaseFeatureOn() || index < 0)
         return;
     g_starbaseView = &g_starbaseViews[index];
-    g_starbaseView->kind = index == 1 ? starbasetemplates::kStationWaystation : starbasetemplates::kStationStarbase;
     auto* root = Field<uint8_t*>(view, 0x78);
-    const auto tabName = Text("starbase_tab");
-    auto* parent = root ? reinterpret_cast<NamedLookup>(g_navigation.locations.window)(root, &tabName) : nullptr;
-    if (!parent)
+    if (!root)
         return;
-    auto* gui = Field<uint8_t*>(parent, 0xb10);
-    auto* typeRoot = GuiType(gui + 0x110, "starbase_view");
-    auto* tabType = typeRoot ? GuiType(typeRoot + 0x2d0, "starbase_tab") : nullptr;
-    auto* design = tabType ? GuiType(tabType + 0x2d0, "design_info") : nullptr;
-    auto* type = design ? GuiType(design + 0x2d0, "retrofit") : nullptr;
-    if (!type || Method<void (*)()>(type, 0x68) != reinterpret_cast<void (*)()>(g_navigation.locations.buttonFactory))
-        return;
-    g_starbaseButtonType = type;
-    StarbaseLoadSkin(gui, type);
-    StarbaseCreateButton(type, parent, {562, 484}, {11, 0, 150, 20}, "sef_template_toggle", "Templates",
-                         g_starbaseView->toggle, view, root, kStarbaseToggleAction);
+    g_starbaseView->view = view;
+    g_starbaseView->root = root;
+    g_starbaseView->toggle = {};
+    g_starbaseView->kind = index == 1 ? starbasetemplates::kStationWaystation : starbasetemplates::kStationStarbase;
+    if (g_starbaseTemplatesOn) {
+        const auto tabName = Text("starbase_tab");
+        auto* parent = reinterpret_cast<NamedLookup>(g_navigation.locations.window)(root, &tabName);
+        if (parent) {
+            auto* gui = Field<uint8_t*>(parent, 0xb10);
+            auto* typeRoot = GuiType(gui + 0x110, "starbase_view");
+            auto* tabType = typeRoot ? GuiType(typeRoot + 0x2d0, "starbase_tab") : nullptr;
+            auto* design = tabType ? GuiType(tabType + 0x2d0, "design_info") : nullptr;
+            auto* type = design ? GuiType(design + 0x2d0, "retrofit") : nullptr;
+            if (type &&
+                Method<void (*)()>(type, 0x68) == reinterpret_cast<void (*)()>(g_navigation.locations.buttonFactory)) {
+                g_starbaseButtonType = type;
+                StarbaseLoadSkin(gui, type);
+                GuiCreateButton(type, parent, {562, 484}, {11, 0, 150, 20}, "sef_template_toggle", "Templates",
+                                g_starbaseView->toggle, view, root, kStarbaseToggleAction, nullptr, 0,
+                                kStarbaseObserver);
+            }
+        }
+    }
     if (index == 0 && g_autoUpgradeOn)
         AddAutoUpgradeIcon(root, view);
     if (index == 0 && g_reinforceOn)
@@ -112,7 +121,10 @@ void AddStarbaseControlsImpl(uint8_t* view, bool reloaded) {
         control.view = view;
         control.root = root;
     }
-    StarbaseRefreshControls(UINT32_MAX, nullptr);
+    if (g_starbaseTemplatesOn)
+        StarbaseRefreshControls(UINT32_MAX, nullptr);
+    else if (index == 0 && g_autoUpgradeOn)
+        StarbaseAutoUpgradeLook(UINT32_MAX);
 }
 void AddStarbaseControlsCpp(uint8_t* view, bool reloaded) {
     try {

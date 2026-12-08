@@ -14,6 +14,7 @@ struct Locations {
     uint8_t* roots[2]{};
     uint8_t* getters[2]{};
     uint8_t* tables[2]{};
+    uint8_t* dispatch[2]{};
     uint8_t** jobs[2]{};
     uint8_t* graph = nullptr;
     uint8_t* add = nullptr;
@@ -30,6 +31,7 @@ struct Locations {
     size_t categoryChildren = 0x80, categoryChildCount = 0x8c, categoryVisibility = 0x134;
     size_t unavailable = 0;
     bool borealis = false;
+    bool countryReset = false;
 };
 inline void TableRanges(uint8_t* table, std::vector<incomeaccumulator::Range>& ranges) {
     int count = Read<int>(table, 0x14);
@@ -195,15 +197,19 @@ inline uint8_t* Relative(uint8_t* p, size_t offset) {
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
     using namespace numericpatterns;
     auto legacy = locate::FindInCode(image, kIncomePassTables, 2);
-    auto current = locate::FindInCode(image, kIncomePassTables460, 2);
-    if (legacy.size() + current.size() != 1) {
-        error = legacy.empty() && current.empty() ? "income table pass: not found" : "income table pass: ambiguous";
+    auto borealis = locate::FindInCode(image, kIncomePassTables460, 2);
+    auto reset = locate::FindInCode(image, kIncomePassTables461, 2);
+    const size_t matches = legacy.size() + borealis.size() + reset.size();
+    if (matches != 1) {
+        error = matches ? "income table pass: ambiguous" : "income table pass: not found";
         return false;
     }
-    const bool is460 = !current.empty();
+    l.countryReset = !reset.empty();
+    const bool is460 = legacy.empty();
     l.borealis = is460;
-    l.roots[0] = is460 ? current.front() : legacy.front();
-    l.roots[1] = locate::FindOne(image, "income budget pass", is460 ? kIncomePassBudget460 : kIncomePassBudget, error);
+    l.roots[0] = l.countryReset ? reset.front() : is460 ? borealis.front() : legacy.front();
+    const auto* budgetPattern = l.countryReset ? kIncomePassBudget461 : is460 ? kIncomePassBudget460 : kIncomePassBudget;
+    l.roots[1] = locate::FindOne(image, "income budget pass", budgetPattern, error);
     l.graph = locate::FindOne(image, "joined economic graph", kIncomeExecuteGraph, error);
     l.add = locate::FindOne(image, "atomic resource table add", kAtomicAddTable, error);
     l.drain = locate::FindOne(image, "atomic resource table drain", is460 ? kAtomicDrain460 : kAtomicDrain, error);
@@ -226,6 +232,16 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
             Relative(l.roots[1], 0x43) != sizeTables || Relative(l.roots[1], 0x4f) != sizeTables) {
             error = "economic table sizing calls or arrays disagree";
             return false;
+        }
+        if (l.countryReset) {
+            auto* resetTables = Relative(l.roots[0], 0x60);
+            if (locate::FunctionStart(image, resetTables) != resetTables ||
+                Relative(l.roots[1], 0x67) != resetTables ||
+                Relative(l.roots[0], 0x56) != l.tables[0] || Relative(l.roots[0], 0x4f) != l.tables[1] ||
+                Relative(l.roots[1], 0x5d) != l.tables[0] || Relative(l.roots[1], 0x56) != l.tables[1]) {
+                error = "economic country reset calls or arrays disagree";
+                return false;
+            }
         }
         l.resourceList = l.drain[0x35];
         l.resourceCount = l.drain[0x2f];
@@ -260,12 +276,14 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
             return false;
         }
     }
-    l.jobs[0] = reinterpret_cast<uint8_t**>(Relative(l.roots[0], is460 ? 0xd0 : 0xe1));
-    l.jobs[1] = reinterpret_cast<uint8_t**>(Relative(l.roots[1], is460 ? 0xde : 0xdf));
-    if (Relative(l.roots[0], is460 ? 0xd5 : 0xe6) != l.graph ||
-        Relative(l.roots[1], is460 ? 0xe3 : 0xe4) != l.graph) {
-        error = "economic pass graph cross-check failed";
-        return false;
+    l.dispatch[0] = l.roots[0] + (l.countryReset ? 0xed : is460 ? 0xcd : 0xde);
+    l.dispatch[1] = l.roots[1] + (l.countryReset ? 0xec : is460 ? 0xdb : 0xdc);
+    for (int i = 0; i < 2; ++i) {
+        if (Relative(l.dispatch[i], 8) != l.graph) {
+            error = "economic pass graph cross-check failed";
+            return false;
+        }
+        l.jobs[i] = reinterpret_cast<uint8_t**>(Relative(l.dispatch[i], 3));
     }
     l.resources = reinterpret_cast<uint8_t**>(Relative(l.drain, is460 ? 0x28 : 0x23));
     l.nullResource = reinterpret_cast<uint8_t**>(Relative(l.drain, is460 ? 0x43 : 0x3a));

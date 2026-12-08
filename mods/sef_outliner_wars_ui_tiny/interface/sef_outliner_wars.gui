@@ -1,0 +1,89 @@
+# The outliner's Wars group (stellaris-engine-fixes [interface] outliner_wars) for Tiny Outliner v2
+# (workshop 1610578060), alone or with UI Overhaul Dynamic - Tiny Outliner (1628912584); load this
+# after them. Its small rows and background. The DLL looks the children up by name: keep every
+# one, even those it hides (icon, progress_bar, upgrade_icon).
+guiTypes = {
+	containerWindowType = {
+		name = "sef_outliner_wars_entry_window"
+		size = { width = 100% height = 20 }
+		position = { x = 0 y = 0 }
+		orientation = upper_right
+		moveable = no
+
+		buttonType = {
+			name = "background"
+			quadTextureSprite = "GFX_outliner_member_small_bg"
+			position = { x = -3 y = -5 }
+			clicksound = "click_outliner"
+			oversound = no_sound
+		}
+		# Shown by the DLL behind a war's title and a section's heading.
+		buttonType = {
+			name = "sef_war_header"
+			quadTextureSprite = "GFX_outliner_header_bg"
+			size = { x = 250 y = 20 }
+			position = { x = 0 y = 0 }
+			alwaysTransparent = yes
+		}
+		buttonType = {
+			name = "sef_section_header"
+			quadTextureSprite = "GFX_dark_area_cut"
+			size = { x = 244 y = 18 }
+			position = { x = 3 y = 1 }
+			alwaysTransparent = yes
+		}
+		containerWindowType = {
+			name = "selected_overlay"
+			position = { x = 0 y = 0 }
+			size = { width = 100% height = 100% }
+			background = {
+				name = "selected_bg"
+				spriteType = "GFX_glow_tile_orange_no_padding"
+				alwaysTransparent = yes
+			}
+		}
+		instantTextBoxType = {
+			name = "name"
+			font = "cg_16b"
+			text = "0"
+			position = { x = 8 y = 1 }
+			maxWidth = 170
+			maxHeight = 20
+			fixedSize = yes
+			orientation = "UPPER_LEFT"
+			format = left
+			text_color_code = "E"
+			alwaysTransparent = yes
+		}
+		instantTextBoxType = {
+			name = "system"
+			font = "cg_16b"
+			text = ""
+			position = { x = -70 y = 1 }
+			maxWidth = 62
+			maxHeight = 20
+			fixedSize = yes
+			orientation = "UPPER_RIGHT"
+			format = right
+			alwaysTransparent = yes
+		}
+		iconType = {
+			name = "icon"
+			position = { x = 0 y = 0 }
+			spriteType = "GFX_starbase_outliner"
+			alwaysTransparent = yes
+		}
+		iconType = {
+			name = "progress_bar"
+			position = { x = 0 y = 0 }
+			spriteType = "GFX_outliner_shipyard_construction_progressbar_1"
+			alwaysTransparent = yes
+		}
+		iconType = {
+			name = "upgrade_icon"
+			position = { x = 0 y = 0 }
+			spriteType = "GFX_outliner_upgrade_icon"
+			alwaysTransparent = yes
+		}
+	}
+}

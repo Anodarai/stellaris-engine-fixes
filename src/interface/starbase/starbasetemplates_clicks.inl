@@ -4,6 +4,105 @@
 void StarbaseOpenPanel(uint8_t* view);
 void StarbaseClosePanel(uint8_t* view);
 
+// Opens the text input dialog to set a resource's minimum stockpile, with live stock/cap in the title.
+void StarbasePromptReserve(const std::string& key) {
+    using namespace starbasetemplates;
+    if (key.empty())
+        return;
+    ReserveRule current;
+    {
+        std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
+        current = g_starbaseReserve.RuleFor(key);
+    }
+    std::string live;
+    try {
+        std::vector<ResourceSnapshot> snapshots;
+        if (auto* country = StarbaseLocalCountryPtr();
+            country && g_starbaseTemplateReader.ReadResources(country, snapshots)) {
+            for (const auto& r : snapshots) {
+                if (r.key == key) {
+                    live = " (now " + FormatCompactUnits(r.stock / kFixedScale);
+                    if (r.maxStock > 0 && r.maxStock < INT64_MAX)
+                        live += "/" + FormatCompactUnits(r.maxStock / kFixedScale);
+                    live += ")";
+                    break;
+                }
+            }
+        }
+    } catch (const std::exception&) {
+    }
+    const std::string title =
+        ResourceDisplayName(key) + " min" + live + ": number (500, 2k) or % (25%), 0=off";
+    const std::string initial = current.Active() ? FormatRule(current) : std::string();
+    OpenStarbaseReserve(key, title, initial);
+}
+
+// A click while the panel shows the stockpile reserve settings.
+void StarbaseReserveClick(int action) {
+    using namespace starbasetemplates;
+    auto& p = g_starbaseView->panel;
+    auto& e = g_starbaseView->editor;
+    const int row = action - kPanelRow0;
+    p.dirty = true;
+    if (action == kPanelSave) {
+        bool advanced = false;
+        {
+            std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
+            g_starbaseReserve.advanced = !g_starbaseReserve.advanced;
+            advanced = g_starbaseReserve.advanced;
+        }
+        e.reservePage = 0;
+        StarbaseNotice(advanced ? "Advanced mode: all resource types" : "Simple mode: Alloys only");
+    } else if (action == kPanelSaveGlobal) {
+        bool advanced = false;
+        {
+            std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
+            advanced = g_starbaseReserve.advanced;
+            if (advanced)
+                g_starbaseReserve.ClearAll();
+            else
+                g_starbaseReserve.Clear("alloys");
+        }
+        StarbaseNotice(advanced ? "Cleared all stockpile reserves" : "Alloys reserve cleared");
+    } else if (action == kPanelNew) {
+        std::string key = "alloys";
+        {
+            std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
+            if (g_starbaseReserve.advanced && !e.reserveSelected.empty())
+                key = e.reserveSelected;
+        }
+        StarbasePromptReserve(key);
+    } else if (action == kPanelEdit) {
+        std::string key = "alloys";
+        {
+            std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
+            if (g_starbaseReserve.advanced && !e.reserveSelected.empty())
+                key = e.reserveSelected;
+            g_starbaseReserve.Clear(key);
+        }
+        StarbaseNotice(ResourceDisplayName(key) + " reserve cleared");
+    } else if (action == kPanelStop) {
+        e.mode = StarbaseEditorState::Manager;
+        p.follow = true;
+    } else if (action == kPanelPrev || action == kPanelNext) {
+        e.reservePage = (std::max)(0, e.reservePage + (action == kPanelNext ? 1 : -1));
+    } else if (row >= 0 && row < static_cast<int>(e.reserveRows.size())) {
+        const auto chosen = e.reserveRows[row];
+        if (chosen.isPreset) {
+            {
+                std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
+                g_starbaseReserve.SetRule(chosen.key, chosen.preset);
+            }
+            StarbaseNotice(chosen.preset.Active()
+                               ? ResourceDisplayName(chosen.key) + " reserve: " + FormatRule(chosen.preset)
+                               : ResourceDisplayName(chosen.key) + " reserve cleared");
+        } else {
+            e.reserveSelected = chosen.key;
+            StarbasePromptReserve(chosen.key);
+        }
+    }
+}
+
 // A click while the panel shows the editor or its picker.
 void StarbaseEditorClick(int action) {
     using namespace starbasetemplates;
@@ -79,7 +178,7 @@ void StarbaseEditorClick(int action) {
 void StarbaseClickImpl(StarbaseControl* control) {
     using namespace uinavigation;
     using namespace starbasetemplates;
-    if (!g_starbaseTemplatesOn || g_starbaseDialog || StoreMultiplayer() || !control->view ||
+    if (!AnyStarbaseFeatureOn() || GuiAnyTextDialogOpen() || StoreMultiplayer() || !control->view ||
         Field<uint8_t*>(control->view, 0x78) != control->root ||
         !Method<BoolMethod>(control->view, 0x70)(control->view))
         return;
@@ -90,29 +189,27 @@ void StarbaseClickImpl(StarbaseControl* control) {
         return;
     auto* view = control->view;
     g_starbaseView = StarbaseSlotOfControl(control);
-    auto& p = g_starbaseView->panel;
     const auto id = Field<uint32_t>(view, g_starbaseTemplateReader.selection.selectedReference);
-    const auto state = g_starbaseTemplateReader.Snapshot(id);
-    StarbaseUpdateKind(state);
-    const char* unavailable = StarbaseUnavailable(state);
     const int action = control->action;
-    if (action == kStarbaseToggleAction) {
-        if (p.open && StarbasePanelVisible(view))
-            StarbaseClosePanel(view);
-        else
-            StarbaseOpenPanel(view);
-    } else if (action == kAutoUpgradeAction) {
+    if (action == kReinforceAction) {
+        if (g_reinforceOn)
+            ReinforceClick(id);
+        return;
+    }
+    if (action == kAutoUpgradeAction) {
+        if (!g_autoUpgradeOn)
+            return;
         std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
+        const uint32_t owner = StarbaseOwner(id);
         const int64_t today = StarbaseToday();
-        const char* problem = !g_autoUpgradeOn                        ? "Auto-upgrade unavailable"
-                              : !state.valid                          ? "No starbase selected"
-                              : state.owner != StarbaseLocalCountry() ? "Not your starbase"
-                              : today < 0                             ? "No game date"
-                                                                      : nullptr;
+        const char* problem = owner == UINT32_MAX            ? "No starbase selected"
+                              : owner != StarbaseLocalCountry() ? "Not your starbase"
+                              : today < 0                    ? "No game date"
+                                                             : nullptr;
         if (!problem && g_autoUpgrade.Disable(id)) {
             g_autoUpgradeLast.erase(id);
             Log(LogLevel::Info, "starbase_autoupgrade", "starbase %08X: off", id);
-        } else if (!problem && g_autoUpgrade.Enable(id, state.owner, today)) {
+        } else if (!problem && g_autoUpgrade.Enable(id, owner, today)) {
             g_starbaseLastPass = 0; // the first run is today: let the next frame pass take it
             Log(LogLevel::Info, "starbase_autoupgrade", "starbase %08X: on, runs monthly from %s", id,
                 FormatDate(static_cast<int32_t>(today * 24)).c_str());
@@ -121,12 +218,34 @@ void StarbaseClickImpl(StarbaseControl* control) {
             Log(LogLevel::Info, "starbase_autoupgrade", "starbase %08X: %s", id,
                 problem ? problem : "too many starbases scheduled");
         }
-    } else if (action == kReinforceAction) {
-        ReinforceClick(id);
+        StarbaseAutoUpgradeLook(id);
+        return;
+    }
+    if (!g_starbaseTemplatesOn)
+        return;
+    auto& p = g_starbaseView->panel;
+    const auto state = g_starbaseTemplateReader.Snapshot(id);
+    StarbaseUpdateKind(state);
+    const char* unavailable = StarbaseUnavailable(state);
+    if (action == kStarbaseToggleAction) {
+        if (p.open && StarbasePanelVisible(view))
+            StarbaseClosePanel(view);
+        else
+            StarbaseOpenPanel(view);
     } else if (!p.open || !StarbasePanelVisible(view)) {
         return; // A click that raced the panel closing.
+    } else if (g_starbaseView->editor.mode == StarbaseEditorState::Reserve) {
+        StarbaseReserveClick(action);
     } else if (g_starbaseView->editor.mode != StarbaseEditorState::Manager) {
         StarbaseEditorClick(action);
+    } else if (action == kPanelReserve) {
+        if (!g_starbaseReserveOn) {
+            StarbaseNotice("Stockpile reserve unavailable");
+        } else {
+            g_starbaseView->editor.mode = StarbaseEditorState::Reserve;
+            g_starbaseView->editor.reservePage = 0;
+            p.dirty = true;
+        }
     } else if (action == kPanelNew || action == kPanelEdit) {
         auto& e = g_starbaseView->editor;
         std::string name;
@@ -269,14 +388,7 @@ void StarbaseDblClick(StarbaseControl* control, const void*) {
         return;
     StarbaseClick(control, nullptr);
 }
-void StarbaseIgnore(StarbaseControl*, const void*) {
-}
 const StarbaseControl::Callback kStarbaseObserver[] = {
-    StarbaseIgnore,   StarbaseClick,  StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore,
-    StarbaseIgnore,   StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseDblClick,
-    StarbaseDblClick, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore};
-// The backdrop takes clicks between the rows and does nothing with them.
-const StarbaseControl::Callback kStarbaseInertObserver[] = {
-    StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore,
-    StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore,
-    StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore};
+    GuiControlIgnore, StarbaseClick,    GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore,
+    GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, StarbaseDblClick,
+    StarbaseDblClick, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore};

@@ -2,7 +2,7 @@
 #pragma once
 namespace atomicpatterns {
 struct Root {const char* pattern;int parent,callee;size_t extent,operand;int slot;bool pdata;};
-struct Site {const char* pattern;int root;size_t extent,offset,bytes;int operation;};
+struct Site {const char* pattern;int root;size_t extent,offset,bytes;int operation;const char* resetPattern=nullptr;int resetOperation=-1;};
 constexpr Root roots[]={
     {"4C 8B 65 08 49 8B D4 48 8D 8D 50 02 00 00 E8 ?? ?? ?? ?? 90 4C 8B 7D 00 EB 33",-1,-1,0,15,-1,false},
     {"45 8B C4 48 8B D1 48 8D 8D E0 00 00 00 E8 ?? ?? ?? ?? 45 8B C4 48 8B D3 48 8D 8D E0 00 00 00",-1,-1,0,14,-1,false},
@@ -189,7 +189,7 @@ constexpr Site sites[]={
     {"48 8B 45 30 48 8B 08 4A 8B 04 C1 F0 48 0F C1 02 41 FF C1 49 FF C0 4D 3B C2",64,2771,11,5,1},
 };
 constexpr Root roots460[]={
-    {"4C 89 AD 88 02 00 00 48 8B 55 08 48 8D 8D 70 02 00 00 E8 ?? ?? ?? ?? 90 4C 8B 65 00 48 83 7D 78 00",-1,-1,0,19,-1,false},
+    {"4C 89 AD 88 02 00 00 48 8B 55 08 48 8D 8D 70 02 00 00 E8 ?? ?? ?? ?? 90 4C 8B 65 00",-1,-1,0,19,-1,false},
     {"48 8B 8D B0 00 00 00 E8 ?? ?? ?? ?? 90 48 8D 8E 20 04 00 00 4C 8B CF",-1,-1,0,0,-1,true},
     {"89 75 10 89 75 14 48 8D 55 00 E8 ?? ?? ?? ?? 49 8B 46 10 48 8B B0 D0 03 00 00 48 8B 06",-1,1,0,11,-1,true},
     {"48 8B 8D B0 00 00 00 E8 ?? ?? ?? ?? 90 48 8D 8E 68 04 00 00 4C 8B CF",-1,-1,0,0,-1,true},
@@ -265,9 +265,9 @@ constexpr Site sites460[]={
     {"4D 8B 08 4C 8D 04 D1 49 8B 0C C1 F0 49 0F C1 08 41 FF C2 48 FF C0 48 3B C3",-1,0,11,5,0},
     {"48 8B 0C 3B 48 8B 11 48 8B 0C C2 F0 49 0F C1 08 45 8D 49 01 48 FF C0 49 3B C3",-1,0,11,5,0},
     {"48 8B 45 28 48 63 48 08 48 8B 42 08 F0 4C 0F C1 04 C8 45 33 E4 4C 8B 6D 00 49 8B DC",-1,0,12,6,2},
-    {"48 8B 75 28 48 63 4E 08 48 8B 42 08 F0 48 0F C1 1C C8 45 33 C9 4C 8B C6 48 8D 95 00 01 00 00",-1,0,12,6,3},
+    {"48 8B 75 28 48 63 4E 08 48 8B 42 08 F0 48 0F C1 1C C8 45 33 C9 4C 8B C6",-1,0,12,6,3},
     {"48 8B 85 80 01 00 00 48 8B 08 4A 8B 04 C1 F0 48 0F C1 02 45 8D 49 01 49 FF C0 4D 3B C3",-1,0,14,5,1},
-    {"49 8B 54 24 20 48 63 4E 08 48 8B 44 1A 08 F0 48 0F C1 3C C8 48 8D 8D B0 03 00 00 E8 ?? ?? ?? ?? 48 8B 8D A0 03 00 00",-1,0,14,6,4},
+    {"49 8B 54 24 20 48 63 4E 08 48 8B 44 1A 08 F0 48 0F C1 3C C8 48 8D 8D B0 03 00 00 E8 ?? ?? ?? ?? 48 8B 8D A0 03 00 00",-1,0,14,6,4,"49 8B 54 24 20 48 63 4E 08 48 8B 44 3A 08 F0 48 0F C1 1C C8 48 8D 8D B0 03 00 00 E8 ?? ?? ?? ?? 48 8B 8D A0 03 00 00",3},
     {"48 8B 88 E8 00 00 00 48 63 49 08 48 8B 42 08 F0 48 0F C1 3C C8 48 8B 5D 38 4D 8B C6 49 8B D7",-1,0,15,6,4},
     {"48 8B 45 00 48 8B 08 4A 8B 04 C1 F0 48 0F C1 02 FF C3 49 FF C0 4D 3B C2",0,332,11,5,1},
     {"48 8B 45 00 48 8B 08 4A 8B 04 C1 F0 48 0F C1 02 FF C3 49 FF C0 4D 3B C1",0,332,11,5,1},

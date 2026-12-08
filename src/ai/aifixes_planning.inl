@@ -422,6 +422,41 @@ void InstallStationRangeFix(int days) {
 // every month during the first AI_BUDGETING_START_YEARS years, then once a year per country. The
 // year check's jl becomes a jmp: monthly for the whole game.
 
+// ---- 2.12 Queued ships of a new kind -------------------------------------------------------------
+//
+// CCountryAI::CreateNavyBuildData counts the ships each AI owns per ship size and design owner, adds
+// the ones in its construction queues, and asks for the difference to what it wants. The queued
+// ships are added only to a count that is already above zero, so while the first ships of a size
+// are queued the AI still owns "none" and asks for them again: titans, colossi and the first
+// battleships are ordered twice or more before the first is finished. The test's jle becomes js
+// (owned counts are never negative): queued ships count from the first.
+
+void InstallQueuedShipsFix() {
+    const uint8_t js = 0x78;
+    if (*g_ai.queuedOwnedTest != 0x7E || !WriteCode(g_ai.queuedOwnedTest, &js, 1)) {
+        Log(LogLevel::Error, "ai_queued_ships", "failed to patch; off");
+        return;
+    }
+    Log(LogLevel::Info, "ai_queued_ships", "on; queued ships count toward a size the AI owns none of");
+}
+
+// ---- 2.13 Random sections in AI ship designs -----------------------------------------------------
+//
+// CAIInteriorMinister::RequestNewShipDesign empties the new design's sections, then calls
+// AddRandomSectionsToShipDesign twice: with seed 0, then with a seed from the AI's random generator.
+// The function only fills slots that are still empty, so the first call fills them all and the
+// second finds nothing to do: every AI design of a size and role gets the same sections. The first
+// call becomes a nop, so the seeded call picks them.
+
+void InstallDesignSectionsFix() {
+    const uint8_t nop5[5] = {0x0F, 0x1F, 0x44, 0x00, 0x00};
+    if (*g_ai.sectionsSeedZeroCall != 0xE8 || !WriteCode(g_ai.sectionsSeedZeroCall, nop5, sizeof(nop5))) {
+        Log(LogLevel::Error, "ai_design_sections", "failed to patch; off");
+        return;
+    }
+    Log(LogLevel::Info, "ai_design_sections", "on; new AI designs pick their sections with the AI's random seed");
+}
+
 void InstallExpansionFix() {
     const uint8_t jmp = 0xEB;
     if (*g_ai.expansionYears != 0x7C || !WriteCode(g_ai.expansionYears, &jmp, 1)) {

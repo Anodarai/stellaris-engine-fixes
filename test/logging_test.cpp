@@ -2,6 +2,49 @@
 
 #include <string>
 
+static bool Write(const std::wstring& path) {
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, path.c_str(), L"w") != 0 || !file)
+        return false;
+    fclose(file);
+    return true;
+}
+
+static bool KeepsOldLogs() {
+    wchar_t temp[MAX_PATH];
+    if (!GetTempPathW(MAX_PATH, temp))
+        return false;
+    const std::wstring root = temp + std::wstring(L"sef_logging_test_") + std::to_wstring(GetCurrentProcessId());
+    const std::wstring log = root + L"\\test.log", folder = root + L"\\sefdata\\logs";
+    CreateDirectoryW(root.c_str(), nullptr);
+    bool ok = KeepOldLog(log, folder) == 0; // no previous log
+    // Two logs last written in the same second are both kept.
+    const SYSTEMTIME written{2026, 11, 0, 11, 18, 30, 5, 0};
+    FILETIME time;
+    SystemTimeToFileTime(&written, &time);
+    for (int i = 0; i < 2; ++i) {
+        ok = ok && Write(log);
+        HANDLE file = CreateFileW(log.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        ok = ok && file != INVALID_HANDLE_VALUE && SetFileTime(file, nullptr, nullptr, &time);
+        CloseHandle(file);
+        ok = ok && KeepOldLog(log, folder) == 0 && GetFileAttributesW(log.c_str()) == INVALID_FILE_ATTRIBUTES;
+    }
+    const std::wstring stem = folder + L"\\stellaris-engine-fixes_2026-11-11_18-30-05";
+    // No limit keeps both; a limit of 1 deletes the older and leaves other files alone.
+    const std::wstring other = folder + L"\\notes.log";
+    ok = ok && Write(other);
+    PruneOldLogs(folder, 0);
+    ok = ok && GetFileAttributesW((stem + L".log").c_str()) != INVALID_FILE_ATTRIBUTES;
+    PruneOldLogs(folder, 1);
+    ok = ok && GetFileAttributesW((stem + L".log").c_str()) == INVALID_FILE_ATTRIBUTES;
+    ok = DeleteFileW((stem + L"_2.log").c_str()) && ok;
+    ok = DeleteFileW(other.c_str()) && ok;
+    RemoveDirectoryW(folder.c_str());
+    RemoveDirectoryW((root + L"\\sefdata").c_str());
+    RemoveDirectoryW(root.c_str());
+    return ok;
+}
+
 static void Record(FILE* file, LogLevel level, const char* fmt, ...) {
     const SYSTEMTIME timestamp{2026, 11, 0, 11, 18, 30, 0, 123};
     va_list args;
@@ -41,5 +84,9 @@ int main() {
         fprintf(stderr, "Unexpected log output:\n%s", output.c_str());
         return 1;
     }
-    puts("Log record format passed");
+    if (!KeepsOldLogs()) {
+        fprintf(stderr, "Old logs were not kept\n");
+        return 1;
+    }
+    puts("Log record format and old logs passed");
 }

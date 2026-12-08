@@ -140,6 +140,14 @@ struct AiFixLocations {
     // have passed, which rebuilds the colonize data every month (made unconditional).
     uint8_t* expansionYears = nullptr;
 
+    // 2.12 AddQueuedShipsToOwned (CCountryAI::CreateNavyBuildData's count of queued ships): the
+    // `jle` that skips a queued ship whose bucket has none owned yet (made `js`).
+    uint8_t* queuedOwnedTest = nullptr;
+
+    // 2.13 CAIInteriorMinister::RequestNewShipDesign: the call that fills the new design's sections
+    // with seed 0, before the call with the AI's random seed (made a nop).
+    uint8_t* sectionsSeedZeroCall = nullptr;
+
     // 2.9 CAICore::Update's day counters, and the AI's own random generator.
     uint8_t* aiUpdate = nullptr;               // CAICore::Update(core) (hooked)
     size_t coreId = 0;                         // CAICore: int id (the country's), set by the constructor
@@ -570,6 +578,38 @@ inline bool LocateExpansionRefresh(const Image& img, AiFixLocations& out, std::s
         return false;
     }
     out.expansionYears = p + 60;
+    return true;
+}
+
+// The lambda AddQueuedShipsToOwned passes to CountQueuedObjectsOfTypeIf (4.6.1 Steam 140c8f180):
+//   mov rax,[r15+8] / mov rcx,[rax+8] / lea r8,[rcx+rdx*4] / mov ecx,[rcx+rdx*4] /
+//   test ecx,ecx / +17 jle +5 / inc ecx / mov [r8],ecx
+// One match in every Windows build 4.5.2-4.6.1.
+constexpr char kQueuedOwned[] = "49 8B 47 08 48 8B 48 08 4C 8D 04 91 8B 0C 91 85 C9 7E 05 FF C1 41 89 08";
+
+inline bool LocateQueuedShips(const Image& img, AiFixLocations& out, std::string& error) {
+    uint8_t* p = FindOne(img, "AddQueuedShipsToOwned's owned test", kQueuedOwned, error);
+    if (!p)
+        return false;
+    out.queuedOwnedTest = p + 17;
+    return true;
+}
+
+// RequestNewShipDesign (4.6.1 Steam 140cc5780), after emptying every stage's sections:
+//   +0 xor r8d,r8d / mov rdx,r14 / mov rcx,rsi / +9 call AddRandomSectionsToShipDesign /
+//   the AI's random draw (imul 0x4ad685b3) / ... / +112 call AddRandomSectionsToShipDesign (seeded)
+constexpr char kSectionsSeedZero[] =
+    "45 33 C0 49 8B D6 48 8B CE E8 ?? ?? ?? ?? 4D 8B 55 08 45 8B 8A ?? ?? ?? ?? 41 69 C1 B3 85 D6 4A";
+
+inline bool LocateDesignSections(const Image& img, AiFixLocations& out, std::string& error) {
+    uint8_t* p = FindOne(img, "RequestNewShipDesign's seed-0 sections", kSectionsSeedZero, error);
+    if (!p)
+        return false;
+    if (p[112] != 0xE8 || RelTarget(p + 113, p + 117) != RelTarget(p + 10, p + 14)) {
+        error = "RequestNewShipDesign: the seeded sections call isn't where expected";
+        return false;
+    }
+    out.sectionsSeedZeroCall = p + 9;
     return true;
 }
 

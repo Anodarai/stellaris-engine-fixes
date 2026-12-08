@@ -80,6 +80,19 @@ int main(int argc, char** argv) {
         std::printf("module=%zx building=%zx upgrade=%zx queue=%zx\n", construction.module - base,
                     construction.building - base, construction.upgrade - base, construction.mainQueue);
     }
+    starbasetemplates::ReserveLocations reserve;
+    ok = ok && starbasetemplates::LocateReserve(image, construction, reserve, error);
+    if (ok) {
+        const bool v46 = state.nextLevel == 0x138;
+        std::printf("reserve: isValidCost=%zx capTable=%zx getRes=%zx resArr=%x resIdx=%x resKey=%x mod=%x validSlot=%x\n",
+                    reserve.isValidWithCost - base, reserve.capTable - base, reserve.getResource - base,
+                    reserve.resourceArray, reserve.resourceIndex, reserve.resourceKey, reserve.countryModule,
+                    reserve.moduleValidSlot);
+        ok = reserve.resourceArray == (v46 ? 0x58u : 0x08u) && reserve.resourceIndex == (v46 ? 0x08u : 0x18u) &&
+             reserve.resourceKey == reserve.resourceIndex + 8 &&
+             reserve.countryModule == (v46 ? 0x2F00u : 0x2A80u) &&
+             reserve.moduleValidSlot == (v46 ? 0x88u : 0x80u) && reserve.tableAllocVtable != nullptr;
+    }
     if (ok) {
         // PDB-confirmed layout shared by these tested builds. Runtime uses decoded offsets.
         ok = selection.selectedReference == 0xa8 && selection.objectReference == 8;

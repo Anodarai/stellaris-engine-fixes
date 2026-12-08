@@ -1,0 +1,84 @@
+# Overrides vanilla forceofwill.2005 and forceofwill.2006 (events keep the first definition read, so
+# this file's name sorts before vanilla's forceofwill_events.txt).
+#
+# Vanilla forceofwill.2006 runs on every on_leader_assigned / on_leader_unassigned of an Absolute
+# Xenophile country, admirals moved by fleet merges included, and removes and re-adds the country
+# modifier each time. Every re-add recomputes the country's whole modifier tree: on a 2450 save it was
+# a quarter to a third of all modifier recompute time.
+#
+# Here 2006 remembers the multiplier it last applied (country variable sef_axeno_council) and only
+# re-adds the modifier when value:species_on_council differs from it. 2005 can add or remove the
+# modifier without that bookkeeping, so it clears the variable and the next 2006 refreshes as vanilla
+# does. The modifier's multiplier after each event is the same as vanilla's.
+
+namespace = forceofwill
+
+country_event = {
+	id = forceofwill.2005
+	hide_window = yes
+	is_triggered_only = yes
+
+	trigger = {
+		OR = {
+			has_ethic = ethic_absolute_xenophile
+			has_modifier = absolute_xenophile_councilor_skill
+		}
+	}
+
+	immediate = {
+		clear_variable = sef_axeno_council
+		if = {
+			limit = {
+				has_ethic = ethic_absolute_xenophile
+			}
+			add_modifier = {
+				modifier = absolute_xenophile_councilor_skill
+				mult = value:species_on_council
+			}
+		}
+		else = {
+			if = {
+				limit = { has_modifier = absolute_xenophile_councilor_skill }
+				remove_modifier = absolute_xenophile_councilor_skill
+			}
+		}
+	}
+}
+
+leader_event = {
+	id = forceofwill.2006
+	hide_window = yes
+	is_triggered_only = yes
+
+	trigger = {
+		exists = owner
+		owner = {
+			has_modifier = absolute_xenophile_councilor_skill
+		}
+	}
+
+	immediate = {
+		owner = {
+			set_variable = { which = sef_axeno_council_now value = value:species_on_council }
+			if = {
+				limit = {
+					OR = {
+						NOT = { is_variable_set = sef_axeno_council }
+						NOT = { check_variable = { which = sef_axeno_council value = sef_axeno_council_now } }
+					}
+				}
+				if = {
+					limit = {
+						has_modifier = absolute_xenophile_councilor_skill
+					}
+					remove_modifier = absolute_xenophile_councilor_skill # If modifier is present, remove so that add_modifier refreshes it
+				}
+				add_modifier = {
+					modifier = absolute_xenophile_councilor_skill
+					mult = value:species_on_council
+				}
+				set_variable = { which = sef_axeno_council value = sef_axeno_council_now }
+			}
+		}
+	}
+}

@@ -127,9 +127,9 @@ bool StartNewDesign(uint8_t* designer, uint8_t* size, const sdl::Design& d, std:
     reinterpret_cast<void* (*)(void*)>(g_designLib.designCtor)(design);
     *reinterpret_cast<uint8_t**>(design + sdl::kDesignGfxCulture) =
         ReadField<uint8_t*>(designer, sdl::kDesignerGfxCulture);
-    StarbaseSetGameString(reinterpret_cast<game::String*>(design + sdl::kDesignNameKey), d.name);
+    GuiSetGameString(reinterpret_cast<game::String*>(design + sdl::kDesignNameKey), d.name);
     design[sdl::kDesignNameLiteral] = 1;
-    StarbaseSetGameString(reinterpret_cast<game::String*>(design + sdl::kDesignRole), d.role);
+    GuiSetGameString(reinterpret_cast<game::String*>(design + sdl::kDesignRole), d.role);
     reinterpret_cast<void (*)(void*, const void*)>(g_designLib.createGrowthStages)(design, size);
     const int stages = *reinterpret_cast<int*>(design + sdl::kDesignStageCount);
     const bool ok = stages == 1 && *reinterpret_cast<int32_t*>(design + sdl::kDesignId) == -1;
@@ -321,12 +321,12 @@ sdl::Report LoadIntoDesigner(uint8_t* designer, const sdl::Design& d, std::strin
 }
 
 void DesignPopup(const std::string& title, const std::string& text) {
-    auto* memory = reinterpret_cast<void* (*)(size_t)>(g_starbaseTemplateReader.construction.allocate)(sdl::kPopupSize);
+    auto* memory = reinterpret_cast<void* (*)(size_t)>(g_guiDialogUi.allocate)(sdl::kPopupSize);
     if (!memory)
         return;
     memset(memory, 0, sdl::kPopupSize);
     auto t = uinavigation::Text(title), body = uinavigation::Text(text);
     auto* popup = reinterpret_cast<void* (*)(void*, const game::String*, const game::String*)>(g_designLib.popupOk)(
         memory, &t, &body);
-    reinterpret_cast<int (*)(void*, void*)>(g_starbaseDialogUi.addUpdateable)(*g_starbaseDialogUi.idler, popup);
+    reinterpret_cast<int (*)(void*, void*)>(g_guiDialogUi.addUpdateable)(*g_guiDialogUi.idler, popup);
 }

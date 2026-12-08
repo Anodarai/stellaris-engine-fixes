@@ -47,7 +47,17 @@ locate::HeadlessLocations g_headlessAt;
 
 using RenderInternalFn = void(__fastcall*)(void* idler, bool paced);
 RenderInternalFn g_origRenderInternal = nullptr;
+bool g_headlessFrames = false;
 uint64_t g_headlessSkippedRenders = 0;
+
+bool HeadlessRenderFilter(void*) {
+    return !g_headlessFrames;
+}
+
+void HeadlessFrame(uint8_t* idler);
+void HeadlessFrameCb(uint8_t* idler, void*) {
+    HeadlessFrame(idler);
+}
 
 void __fastcall RenderInternalHook(void* idler, bool paced) {
     if (g_headlessFrames && GetCurrentThreadId() == g_mainThread) {
@@ -248,13 +258,11 @@ std::vector<uint64_t> PhysicalCores() {
 
 // Before the game starts its task scheduler (InitTaskSystem runs from WinMain).
 void ApplyProcessors(HMODULE self, const locate::Image& img) {
-    char text[256] = "";
-    std::string ini = IniPath(self);
-    if (!ini.empty())
-        GetPrivateProfileStringA("headless", "affinity", "", text, sizeof(text), ini.c_str());
+    const std::string text = IniText(self, "headless", "affinity", "");
     std::string error;
-    if (!headless::ParseAffinity(text, g_headless.affinity, error)) {
-        Log(LogLevel::Error, "headless", "%s (affinity=%s); the process keeps its processors", error.c_str(), text);
+    if (!headless::ParseAffinity(text.c_str(), g_headless.affinity, error)) {
+        Log(LogLevel::Error, "headless", "%s (affinity=%s); the process keeps its processors", error.c_str(),
+            text.c_str());
         g_headless.affinity = 0;
     }
     g_headless.threads = IniInt(self, "headless", "threads", 0);
@@ -304,7 +312,7 @@ void InstallHeadless(HMODULE self, const locate::Image& img) {
         Log(LogLevel::Info, "headless", "off (enabled=0)");
         return;
     }
-    if (!g_origRenderFrame || !g_origCheckTick) {
+    if (!RenderFrameHubReady() || !FrameHubReady()) {
         Log(LogLevel::Error, "headless", "needs the tick hooks, which are not installed; the game draws");
         return;
     }
@@ -313,14 +321,15 @@ void InstallHeadless(HMODULE self, const locate::Image& img) {
         Log(LogLevel::Error, "headless", "%s; the game draws", error.c_str());
         return;
     }
-    uint8_t* tramp = InstallJumpHook(g_headlessAt.renderInternal, locate::kRenderInternalStolenBytes,
-                                     reinterpret_cast<void*>(&RenderInternalHook));
-    if (!tramp) {
+    if (!RegisterJumpHook("headless", g_headlessAt.renderInternal, locate::kRenderInternalStolenBytes,
+                          reinterpret_cast<void*>(&RenderInternalHook),
+                          reinterpret_cast<void**>(&g_origRenderInternal), hooks::Role::Filter)) {
         Log(LogLevel::Error, "headless", "cannot hook RenderInternal; the game draws");
         return;
     }
-    g_origRenderInternal = reinterpret_cast<RenderInternalFn>(tramp);
     g_headlessFrames = true;
+    g_hubs.SubscribeRenderFilter("headless", &HeadlessRenderFilter, nullptr, -100);
+    g_hubs.SubscribeFrame("headless", &HeadlessFrameCb, nullptr, -100);
     g_headless.hideWindow = IniOn(self, "headless", "hide_window", true);
     if (g_headless.hideWindow &&
         !(HookImport("USER32.dll", "ShowWindow", reinterpret_cast<void*>(&ShowWindowHook),
@@ -341,11 +350,8 @@ void InstallHeadless(HMODULE self, const locate::Image& img) {
             g_headless.sound = true;
         }
     }
-    char device[16] = "";
-    std::string ini = IniPath(self);
-    if (!ini.empty())
-        GetPrivateProfileStringA("headless", "device", "", device, sizeof(device), ini.c_str());
-    g_headless.warp = _stricmp(device, "warp") == 0;
+    const std::string device = IniText(self, "headless", "device", "");
+    g_headless.warp = _stricmp(device.c_str(), "warp") == 0;
     if (g_headless.warp && !HookImport("d3d11.dll", "D3D11CreateDevice", reinterpret_cast<void*>(&CreateDeviceHook),
                                        reinterpret_cast<void**>(&g_origCreateDevice))) {
         Log(LogLevel::Warn, "headless", "cannot hook D3D11CreateDevice; the device is created on the GPU");

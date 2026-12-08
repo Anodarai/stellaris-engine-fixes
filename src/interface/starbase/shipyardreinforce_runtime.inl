@@ -82,7 +82,7 @@ void CalcBuildLocationsHook(void* self, void* out, const uint8_t* queues, void* 
     if constexpr (devstats::kOn)
         if (GetCurrentThreadId() != g_mainThread)
             g_perfCalcOffMain.fetch_add(1, std::memory_order_relaxed);
-    if (!g_reinforceOn || !g_starbaseTemplatesOn || g_noReinforceCount.load() == 0 || StoreMultiplayer()) {
+    if (!g_reinforceOn || g_noReinforceCount.load() == 0 || StoreMultiplayer()) {
         devstats::Scope perfGame(g_perfCalcGame);
         g_calcBuildLocations(self, out, queues, fleet, designs);
         return;
@@ -139,12 +139,13 @@ bool ReinforceAllowed(uint32_t id, uint32_t owner) {
 
 bool ReinforceTooltipCpp(uint8_t* tooltip) {
     auto* view = g_reinforceCheck.view;
-    if (!view || !g_starbaseTemplatesOn)
+    if (!view || !g_reinforceOn)
         return false;
     const auto id = starbasetemplates::ReadField<uint32_t>(view, g_starbaseTemplateReader.selection.selectedReference);
     const uint32_t owner = StarbaseOwner(id);
     const auto text = shipyardreinforce::TooltipText(ReinforceUnavailable(owner), ReinforceAllowed(id, owner));
-    StarbaseSetGameString(reinterpret_cast<game::String*>(tooltip), text); // CToolTip::_Instant (+0)
+    GuiSetGameString(reinterpret_cast<game::String*>(tooltip), text,
+                     g_starbaseTemplateReader.construction.allocate); // CToolTip::_Instant (+0)
     return true;
 }
 bool ReinforceTooltipGuarded(uint8_t* tooltip) {
@@ -363,8 +364,8 @@ void AddReinforceCheckbox(uint8_t* root, uint8_t* view) {
         return;
     }
     Point size{270, 74};
-    if (g_windowGetSize)
-        g_windowGetSize(capacity, &size);
+    if (g_guiWindowGetSize)
+        g_guiWindowGetSize(capacity, &size);
     if (size.x < 150 || size.x > 2000 || size.y < 40 || size.y > 2000)
         size = {270, 74};
     const Point boxAt{70, size.y - 24};
@@ -391,7 +392,7 @@ void AddReinforceCheckbox(uint8_t* root, uint8_t* view) {
     if (label) {
         Method<PointerMethod>(gui, 0x98)(gui, label); // as CGui::CreateInstantTextBox does
         ReinforceRegister(capacity, kWindowTextBoxes, kWindowTextBoxNames, label, "sef_reinforce_allowed_label");
-        g_textChange(label, Label(width));
+        g_guiTextChange(label, Label(width));
         g_reinforceLabel = label;
     }
     auto* handler = reinterpret_cast<uint8_t*>(&g_reinforceTooltip);

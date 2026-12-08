@@ -242,4 +242,71 @@ inline bool LocatePlatformUpgrade(const locate::Image& image, const SelectionLoc
     out = found;
     return true;
 }
+
+// Minimum stockpile reserve: exact buildable cost via CAddBuildableToQueueCommand::IsValid(CResourceTable&, CString*),
+// plus country resource stockpiles and storage caps via CEconomyCountryModule.
+struct ReserveLocations {
+    uint8_t* isValidWithCost = nullptr;  // bool(command*, ResourceTable*, CString*)
+    const void* tableAllocVtable = nullptr;
+    uint8_t* capTable = nullptr;         // void(module*, ResourceTable*)
+    uint8_t* getResource = nullptr;      // int64_t*(module*, int64_t* out, resource*)
+    uint8_t** resources = nullptr;       // &CStrategicResourceDatabase::_pInstance
+    uint32_t resourceArray = 0;          // CStrategicResourceDatabase::_Array (4.5: +8, 4.6: +0x58)
+    uint32_t resourceIndex = 0;          // CStrategicResource::_nIndex (4.5: +0x18, 4.6: +8)
+    uint32_t resourceKey = 0;            // CStrategicResource::_Key (CString, _nIndex + 8)
+    uint32_t countryModule = 0;          // CCountry: CEconomyCountryModule*
+    uint32_t moduleValidSlot = 0;        // CEconomyCountryModule vtable: bool IsValid()
+};
+inline bool LocateReserve(const locate::Image& image, const ConstructionLocations& construction, ReserveLocations& out,
+                          std::string& error) {
+    using namespace locate;
+    ReserveLocations found;
+    auto* slot8 = uishortcuts::SlotTarget(image, construction.commandVtable + 8);
+    if (!slot8 || !MatchAt(slot8, Parse(kCommandIsValidStart)) ||
+        !MatchAt(slot8 + kCommandIsValidAllocAt, Parse(kCommandIsValidAlloc)) ||
+        !MatchAt(slot8 + kCommandIsValidTailAt, Parse(kCommandIsValidTail))) {
+        error = "CAddBuildableToQueueCommand::IsValid(CResourceTable&) not found";
+        return false;
+    }
+    found.isValidWithCost = RelTarget(slot8 + kCommandIsValidTailAt + 19, slot8 + kCommandIsValidTailAt + 23);
+    found.tableAllocVtable = RelTarget(slot8 + kCommandIsValidAllocAt + 3, slot8 + kCommandIsValidAllocAt + 7);
+    auto** dbFromIsValid = reinterpret_cast<uint8_t**>(RelTarget(slot8 + 0x19, slot8 + 0x1D));
+    const uint32_t countFromIsValid = slot8[0x20];
+
+    uint8_t* tail = FindOne(image, "CEconomyCountryModule::SetResource", kReserveSetResourceTail, error);
+    if (!tail)
+        return false;
+    uint8_t* set = tail - kReserveSetResourceTailAt;
+    if (!MatchAt(set, Parse(kReserveSetResourceStart))) {
+        error = "CEconomyCountryModule::SetResource start mismatch";
+        return false;
+    }
+    found.resources = reinterpret_cast<uint8_t**>(RelTarget(set + 0x23, set + 0x27));
+    const uint32_t count = set[0x2A];
+    found.resourceIndex = tail[3];
+    found.resourceKey = found.resourceIndex + 8;
+    found.capTable = RelTarget(tail + 23, tail + 27);
+    if (found.resources != dbFromIsValid || count != countFromIsValid || count < 0xC ||
+        !MatchAt(found.capTable, Parse(kReserveCapTableStart)) ||
+        RelTarget(found.capTable + 0x43, found.capTable + 0x47) != reinterpret_cast<uint8_t*>(found.resources) ||
+        found.capTable[0x4F] != count - 0xC) {
+        error = "resource database or CapTable cross-check failed";
+        return false;
+    }
+    found.resourceArray = count - 0xC;
+
+    uint8_t* get = FindOne(image, "CCountry::GetResource", kReserveCountryGetResource, error);
+    if (!get)
+        return false;
+    found.countryModule = static_cast<uint32_t>(Disp32(get + 9));
+    found.moduleValidSlot = static_cast<uint32_t>(Disp32(get + 0x15));
+    found.getResource = RelTarget(get + 0x32, get + 0x36);
+    if (static_cast<uint32_t>(Disp32(get + 0x27)) != found.countryModule || found.moduleValidSlot % 8 ||
+        found.moduleValidSlot > 0x400 || !MatchAt(found.getResource, Parse(kReserveModuleGetResourceStart))) {
+        error = "CCountry::GetResource cross-check failed";
+        return false;
+    }
+    out = found;
+    return true;
+}
 } // namespace starbasetemplates

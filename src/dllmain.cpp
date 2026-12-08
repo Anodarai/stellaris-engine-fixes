@@ -8,7 +8,7 @@
 //                    tick pacing and the console command sef_bench (bench_runtime.inl)
 //   [ai_fixes]       gameplay fixes for the country AI (aifixes_runtime.inl, re/ai.md)
 //   [numeric_fixes]  wide arithmetic for huge numbers (numericfixes_runtime.inl and the economy/,
-//                    fleets/ and diplomacy/ parts it includes)
+//                    fleets/ and diplomacy/ parts it includes; scriptmath_runtime.inl for `%` by zero)
 //   [interface]      trade amounts, the planet queue shortcut, Contacts, view navigation, text selection
 //                    (interface_runtime.inl, interface_navigation.inl); starbase templates, the
 //                    shipyard checkbox and the ship design library (their *_runtime.inl files)
@@ -16,6 +16,12 @@
 //   [galaxy]         spawned systems' hyperlanes, the spawn_trace diagnostic and the console command
 //                    sef_spawn (spawnsystem_runtime.inl, hyperlanechoice.h), and the fast hyperlane
 //                    distance rebuild (hyperlanedistances_runtime.inl, hyperlanedistances.h)
+//   [gameplay]       opt-in changes to how the game plays: empire focus off (empirefocus_runtime.inl),
+//                    multiplying modifiers (modifiercurve_runtime.inl), stockpiles above their cap
+//                    that decay (stockpiledecay_runtime.inl)
+//   [achievements]   achievements with a modified checksum (achievements_runtime.inl)
+//   [fleet_automation] new toggles in the fleet automation settings: science ships' anomaly order and
+//                    dangerous dig sites, military fleets' automation (fleetautomation_runtime.inl)
 //   [multiplayer]    the result-changing settings in the game's checksum (mpchecksum_runtime.inl,
 //                    mpchecksum.h)
 // This file keeps the shared helpers (logging, game strings, hooking, settings), includes each
@@ -28,6 +34,7 @@
 #include <dxgi1_4.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <climits>
 #include <cstdarg>
@@ -48,10 +55,21 @@
 #include "ai/aifleettrace.h"
 #include "ai/aiwarguard.h"
 #include "core/game.h"
+#include "core/hooks.h"
+#include "core/hubs.h"
 #include "galaxy/hyperlanechoice.h"
 #include "galaxy/hyperlanedistances.h"
 #include "galaxy/spawnsystem_patterns.h"
+#include "gameplay/achievements_patterns.h"
+#include "gameplay/empirefocus_patterns.h"
+#include "gameplay/modifiercurve.h"
+#include "gameplay/modifiercurve_patterns.h"
+#include "gameplay/modifiercascade.h"
+#include "gameplay/modifiercascade_patterns.h"
+#include "gameplay/stockpiledecay.h"
+#include "gameplay/stockpiledecay_patterns.h"
 #include "core/devstats.h"
+#include "core/ini.h"
 #include "ai/ai_patterns.h"
 #include "ai/incometarget.h"
 #include "core/locate.h"
@@ -61,10 +79,19 @@
 #include "performance/natsort.h"
 #include "performance/outliner_patterns.h"
 #include "performance/pathcache.h"
+#include "performance/saveformat.h"
+#include "performance/save_patterns.h"
+#include "performance/startup_index.h"
+#include "performance/startup_patterns.h"
+#include "performance/gui_caches.h"
+#include "performance/gui_cache_patterns.h"
+#include "performance/factionapproval.h"
+#include "performance/shipmodifier.h"
 #include "performance/speed_patterns.h"
 #include "performance/tick_patterns.h"
 #include "performance/headless.h"
 #include "performance/headless_patterns.h"
+#include "performance/modifierlookup.h"
 #include "storage/pdxstore.h"
 #include "storage/storage_patterns.h"
 #include "numeric/economy/resourceoverflow.h"
@@ -88,6 +115,7 @@
 #include "numeric/economy/incomelifetime.h"
 #include "numeric/diplomacy/diplodisplay.h"
 #include "numeric/diplomacy/federationsums.h"
+#include "numeric/scriptmath.h"
 #include "interface/uishortcuts.h"
 #include "interface/textselect.h"
 #include "interface/uinavigation_runtime.h"
@@ -100,6 +128,10 @@
 #include "interface/starbase/shipyardreinforce_patterns.h"
 #include "interface/ship_design/shipdesignlibrary.h"
 #include "interface/ship_design/shipdesignlibrary_patterns.h"
+#include "interface/outlinerwars/outlinerwars.h"
+#include "interface/outlinerwars/outlinerwars_patterns.h"
+#include "automation/fleetautomation.h"
+#include "automation/fleetautomation_patterns.h"
 
 #pragma comment(lib, "user32.lib")
 
@@ -134,7 +166,7 @@ void Log(LogLevel level, const char* component, const char* fmt, ...) {
     SetLastError(lastError);
 }
 
-void OpenLog(HMODULE self) {
+void OpenLog(HMODULE self, bool keepOld, int oldLimit) {
     InitializeCriticalSection(&g_logLock);
     wchar_t path[MAX_PATH];
     DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
@@ -148,7 +180,15 @@ void OpenLog(HMODULE self) {
     if (remaining < _countof(filename))
         return;
     wcscpy_s(slash + 1, remaining, filename);
+    DWORD keepError = 0;
+    if (keepOld) {
+        const std::wstring folder = std::wstring(path, slash + 1) + L"sefdata\\logs";
+        keepError = KeepOldLog(path, folder);
+        PruneOldLogs(folder, oldLimit);
+    }
     g_log = _wfsopen(path, L"w", _SH_DENYWR); // others may read it while the game runs
+    if (keepError)
+        Log(LogLevel::Warn, "logging", "cannot move the previous log to sefdata\\logs (error %lu)", keepError);
 }
 
 // ---------------------------------------------------------------------------
@@ -269,78 +309,60 @@ void AuditWrite(const void* at, size_t n) {
 inline void AuditWrite(const void*, size_t) {}
 #endif
 
-// Replaces the first `stolen` bytes of `target` (position-independent instructions, at least 14
-// bytes) with an absolute jump to `hook`. Returns a trampoline that runs them and jumps back,
-// i.e. the original function, or null.
-uint8_t* InstallJumpHook(uint8_t* target, size_t stolen, void* hook) {
-    constexpr size_t kJmpSize = 14; // jmp qword ptr [rip+0]; dq addr
-    if (stolen < kJmpSize || stolen > 32)
-        return nullptr;
-    auto tramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-    if (!tramp)
-        return nullptr;
-    auto writeJump = [](uint8_t* at, uintptr_t to) {
-        at[0] = 0xFF;
-        at[1] = 0x25;
-        memset(at + 2, 0, 4);
-        memcpy(at + 6, &to, 8);
-    };
-    memcpy(tramp, target, stolen);
-    writeJump(tramp + stolen, reinterpret_cast<uintptr_t>(target) + stolen);
+// Tracked blocks for generated stubs and trampolines. Allocated PAGE_READWRITE while Install()
+// populates them, then locked to PAGE_EXECUTE_READ by FinalizeExecutableMemory() (W^X).
+struct ExecBlock {
+    uint8_t* base = nullptr;
+    size_t size = 0;
+    size_t used = 0;
+    bool finalized = false;
+};
+std::vector<ExecBlock> g_execBlocks;
 
-    uint8_t patch[32];
-    memset(patch, 0x90, stolen);
-    writeJump(patch, reinterpret_cast<uintptr_t>(hook));
-    DWORD old;
-    if (!VirtualProtect(target, stolen, PAGE_EXECUTE_READWRITE, &old)) {
-        VirtualFree(tramp, 0, MEM_RELEASE);
-        return nullptr;
-    }
-    memcpy(target, patch, stolen);
-    AuditWrite(target, stolen);
-    VirtualProtect(target, stolen, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), target, stolen);
-    return tramp;
-}
-
-// Called once a frame from the tick hook (CheckTickHook); defined later, in
-// scriptstorage_runtime.inl, starbasetemplates_runtime.inl, shipdesignlibrary_runtime.inl and
-// spawnsystem_runtime.inl.
-void StoreFrame();
-void SpawnTestFrame();
-void StarbaseTemplateFrame();
-void ShipDesignLibraryFrame();
-
-// Points a vtable slot that holds `expected` at `hook`.
-bool SwapVtableSlot(uintptr_t* slot, const uint8_t* expected, void* hook) {
-    if (*slot != reinterpret_cast<uintptr_t>(expected))
-        return false;
-    DWORD old;
-    if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old))
-        return false;
-    *slot = reinterpret_cast<uintptr_t>(hook);
-    VirtualProtect(slot, sizeof(*slot), old, &old);
-    return true;
-}
-
-// Executable memory within 2 GB of `nearTo`, for code and data that the game's rel32 operands
-// reach. Reserved 64 KB at a time; this hands out pieces of one block.
-uint8_t* AllocNear(const uint8_t* nearTo, size_t size) {
-    static uint8_t* block = nullptr;
-    static size_t used = 0;
+// Writable memory that FinalizeExecutableMemory() will lock to PAGE_EXECUTE_READ. Reserved 64 KB
+// at a time; packs trampolines and far stubs into shared blocks.
+uint8_t* AllocFar(size_t size) {
     constexpr size_t kBlock = 0x10000;
     size = (size + 15) & ~size_t(15);
-    if (block && used + size <= kBlock) {
-        uint8_t* p = block + used;
-        used += size;
-        return p;
+    for (auto it = g_execBlocks.rbegin(); it != g_execBlocks.rend(); ++it) {
+        if (!it->finalized && it->used + size <= it->size) {
+            uint8_t* p = it->base + it->used;
+            it->used += size;
+            return p;
+        }
+    }
+    const size_t allocSize = (std::max)(kBlock, (size + 0xFFF) & ~size_t(0xFFF));
+    auto* base = static_cast<uint8_t*>(VirtualAlloc(nullptr, allocSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!base)
+        return nullptr;
+    g_execBlocks.push_back({base, allocSize, size, false});
+    return base;
+}
+
+// Memory within 2 GB of `nearTo`, for code and read-only constants that the game's rel32 operands
+// reach. Allocated PAGE_READWRITE and locked to PAGE_EXECUTE_READ by FinalizeExecutableMemory().
+uint8_t* AllocNear(const uint8_t* nearTo, size_t size) {
+    constexpr size_t kBlock = 0x10000;
+    constexpr uintptr_t kRange = 0x70000000; // well inside rel32's reach from anywhere in the image
+    size = (size + 15) & ~size_t(15);
+    const uintptr_t want = reinterpret_cast<uintptr_t>(nearTo);
+    for (auto it = g_execBlocks.rbegin(); it != g_execBlocks.rend(); ++it) {
+        if (it->finalized || it->used + size > it->size)
+            continue;
+        const uintptr_t candidate = reinterpret_cast<uintptr_t>(it->base + it->used);
+        const uintptr_t dist = candidate >= want ? candidate - want : want - candidate;
+        if (dist <= kRange) {
+            uint8_t* p = it->base + it->used;
+            it->used += size;
+            return p;
+        }
     }
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     const uintptr_t gran = si.dwAllocationGranularity;
-    const uintptr_t center = reinterpret_cast<uintptr_t>(nearTo) & ~(gran - 1);
-    const uintptr_t range = 0x70000000; // well inside rel32's reach from anywhere in the image
-    for (uintptr_t delta = gran; delta < range; delta += gran) {
+    const uintptr_t center = want & ~(gran - 1);
+    const size_t allocSize = (std::max)(kBlock, (size + 0xFFF) & ~size_t(0xFFF));
+    for (uintptr_t delta = gran; delta < kRange; delta += gran) {
         for (int side = 0; side < 2; ++side) {
             uintptr_t at = side ? center + delta : center - delta;
             if (side == 0 && center < delta)
@@ -348,16 +370,34 @@ uint8_t* AllocNear(const uint8_t* nearTo, size_t size) {
             MEMORY_BASIC_INFORMATION mbi;
             if (!VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof(mbi)) || mbi.State != MEM_FREE)
                 continue;
-            void* p =
-                VirtualAlloc(reinterpret_cast<void*>(at), kBlock, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+            void* p = VirtualAlloc(reinterpret_cast<void*>(at), allocSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
             if (!p)
                 continue;
-            block = static_cast<uint8_t*>(p);
-            used = size;
-            return block;
+            auto* base = static_cast<uint8_t*>(p);
+            g_execBlocks.push_back({base, allocSize, size, false});
+            return base;
         }
     }
     return nullptr;
+}
+
+// Locks every generated stub/trampoline block from PAGE_READWRITE to PAGE_EXECUTE_READ.
+bool FinalizeExecutableMemory() {
+    bool allOk = true;
+    for (ExecBlock& block : g_execBlocks) {
+        if (block.finalized)
+            continue;
+        FlushInstructionCache(GetCurrentProcess(), block.base, block.used);
+        DWORD old = 0;
+        if (VirtualProtect(block.base, block.size, PAGE_EXECUTE_READ, &old)) {
+            block.finalized = true;
+        } else {
+            allOk = false;
+            Log(LogLevel::Error, "startup", "could not lock stub block %p to RX (Windows error %lu)",
+                reinterpret_cast<void*>(block.base), GetLastError());
+        }
+    }
+    return allOk;
 }
 
 // rel32 from the end of an instruction at `next` to `target`, if it fits.
@@ -369,11 +409,12 @@ bool Rel32(const uint8_t* next, const void* target, int32_t* out) {
     return true;
 }
 
-// Overwrites game code.
-bool WriteCode(uint8_t* at, const void* bytes, size_t n) {
+// Overwrites game code directly (used by the hook backend and WriteCode).
+bool WriteCodeRaw(uint8_t* at, const void* bytes, size_t n) {
     DWORD old;
     if (!VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old))
         return false;
+    locate::RecordPatch(at, bytes, n);
     memcpy(at, bytes, n);
     AuditWrite(at, n);
     VirtualProtect(at, n, old, &old);
@@ -407,9 +448,7 @@ struct Code {
 };
 
 uint8_t* PlaceStub(const Code& code, const uint8_t* nearTo) {
-    uint8_t* stub =
-        nearTo ? AllocNear(nearTo, code.n)
-               : static_cast<uint8_t*>(VirtualAlloc(nullptr, code.n, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    uint8_t* stub = nearTo ? AllocNear(nearTo, code.n) : AllocFar(code.n);
     if (stub) {
         memcpy(stub, code.bytes, code.n);
         FlushInstructionCache(GetCurrentProcess(), stub, code.n);
@@ -417,19 +456,26 @@ uint8_t* PlaceStub(const Code& code, const uint8_t* nearTo) {
     return stub;
 }
 
-// Points the call instruction at `call` (E8 rel32) at `hook`, through a stub near it.
-bool RedirectCall(uint8_t* call, const void* hook) {
-    Code code;
-    code.JumpTo(hook);
-    uint8_t* stub = PlaceStub(code, call);
-    int32_t rel = 0;
-    return stub && call[0] == 0xE8 && Rel32(call + 5, stub, &rel) && WriteCode(call + 1, &rel, sizeof(rel));
-}
+#include "core/hooks_runtime.inl"
 
 // ---------------------------------------------------------------------------
 // Settings
 
 // stellaris-engine-fixes.ini next to this DLL, or empty.
+std::wstring IniPathW(HMODULE self) {
+    std::wstring path(32768, L'\0');
+    DWORD n = GetModuleFileNameW(self, path.data(), static_cast<DWORD>(path.size()));
+    if (!n || n >= path.size())
+        return std::wstring();
+    path.resize(n);
+    size_t slash = path.rfind(L'\\');
+    if (slash == std::wstring::npos)
+        return std::wstring();
+    path.resize(slash + 1);
+    path += L"stellaris-engine-fixes.ini";
+    return path;
+}
+
 std::string IniPath(HMODULE self) {
     char path[MAX_PATH];
     DWORD n = GetModuleFileNameA(self, path, MAX_PATH);
@@ -440,12 +486,28 @@ std::string IniPath(HMODULE self) {
     return path;
 }
 
+ini::File g_ini;
+
+// Reads stellaris-engine-fixes.ini into memory once (or refreshes it in multi-pass tests).
+void ReloadIni(HMODULE self) {
+    const std::wstring path = IniPathW(self);
+    g_ini.LoadFromFile(path.c_str());
+}
+
+const ini::File& IniFile(HMODULE self) {
+    if (!g_ini.Loaded())
+        ReloadIni(self);
+    return g_ini;
+}
+
+// A setting's text from stellaris-engine-fixes.ini; `fallback` when the file or the key is missing.
+std::string IniText(HMODULE self, const char* section, const char* key, const char* fallback) {
+    return IniFile(self).GetString(section, key, fallback);
+}
+
 // A setting's number from stellaris-engine-fixes.ini; `fallback` when the file or the key is missing.
 int IniInt(HMODULE self, const char* section, const char* key, int fallback) {
-    std::string ini = IniPath(self);
-    if (ini.empty())
-        return fallback;
-    return static_cast<int>(GetPrivateProfileIntA(section, key, fallback, ini.c_str()));
+    return IniFile(self).GetInt(section, key, fallback);
 }
 
 // Whether a setting is on (not 0).
@@ -473,9 +535,13 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 #include "performance/bench_runtime.inl"
 #include "performance/headless_runtime.inl"
 #include "performance/frameprobe_runtime.inl" // [diagnostics] frame_probe, after the bench hooks it reads
+#include "performance/save_runtime.inl"
+#include "performance/startup_runtime.inl"
 
 // The numeric fixes ([numeric_fixes] in stellaris-engine-fixes.ini; re/numeric_overflow.md).
 #include "numeric/numericfixes_runtime.inl"
+#include "performance/gui_caches_runtime.inl"
+#include "numeric/scriptmath_runtime.inl"
 
 // The AI fixes ([ai_fixes]; re/ai.md), the AI fleet trace and the income target shortcut.
 #include "ai/aifixes_runtime.inl"
@@ -487,20 +553,38 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 #include "galaxy/spawnsystem_runtime.inl"
 // fast_hyperlane_distances: the distance rebuild without its A* while the galaxy only grows.
 #include "galaxy/hyperlanedistances_runtime.inl"
+// [gameplay] disable_empire_focus: focus cards are never achieved.
+#include "gameplay/empirefocus_runtime.inl"
+// [gameplay] multiplicative_modifiers: listed modifier keys multiply their sources.
+#include "gameplay/modifiercurve_runtime.inl"
+// [gameplay] modifier_cascade_gate: skip country/relay modifier cascades when unchanged.
+#include "gameplay/modifiercascade_runtime.inl"
+// [gameplay] stockpile_decay: stockpiles above their cap, decaying by the month's end.
+#include "gameplay/stockpiledecay_runtime.inl"
+// [achievements] allow_modded: achievements with a modified checksum.
+#include "gameplay/achievements_runtime.inl"
 
-// The interface additions ([interface]): trade amounts, the planet queue shortcut, Contacts.
+// The interface additions ([interface]): trade amounts, the planet queue shortcut, Contacts,
+// and view navigation / the GUI reload hub.
 #include "interface/interface_runtime.inl"
+#include "interface/interface_navigation.inl"
 
 // Ctrl+A and mouse selection in the game's edit boxes.
 #include "interface/textselect_runtime.inl"
+
+// Shared native GUI button and text-dialog helpers for the starbase and ship designer features.
+#include "interface/guihelpers_runtime.inl"
 
 // Starbase templates, auto-upgrade and the shipyard checkbox (re/starbase_templates.md), then
 // the ship design library (re/ship_design_library.md).
 #include "interface/starbase/starbasetemplates_runtime.inl"
 #include "interface/ship_design/shipdesignlibrary_runtime.inl"
 
-// View navigation, and the GUI reload hook that also attaches the starbase and designer controls.
-#include "interface/interface_navigation.inl"
+// The outliner's Wars group (re/outliner_wars.md).
+#include "interface/outlinerwars/outlinerwars_runtime.inl"
+
+// New toggles in the fleet automation settings (re/fleet_automation.md).
+#include "automation/fleetautomation_runtime.inl"
 
 #include "interface/starbase/starbasetemplates_install.inl"
 
@@ -522,15 +606,123 @@ void MaybeLogSummary() {
     LogIntelStats();
     LogCombatStats();
     LogAffordStats();
+    LogAiDistanceStats();
+    LogShipModifierStats();
+    LogFactionApprovalStats();
     LogIncomeStats();
     LogLexerStats();
+    LogLogNewlinesStats();
     LogDeferredStats();
+    LogModifierLookupStats();
     LogFileLookupStats();
+    LogSaveFormatStats();
+    LogSaveWriterStats();
+    LogStartupLookupStats();
+    LogScriptReaderStats();
+    LogGuiCacheStats();
+    LogModifierCascadeStats();
+    LogStockpileDecayStats();
     LogStoreStats();
     LogStockpileStats();
     LogAiFixStats();
     LogStarbasePerf();
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// Threads the mod starts
+//
+// Never from DllMain. Every new thread runs the exe's TLS callback, which enters a lock of the
+// game's CRT; a thread started from DllMain can run before the main thread has set that lock up,
+// and the game crashed in RtlEnterCriticalSection (4.6.1, the summary and update threads). So
+// they start when the game first registers a window class or creates a window: WinMain, well
+// after the CRT. If none of those imports can be hooked, they start at once, as before.
+
+struct DeferredThread {
+    LPTHREAD_START_ROUTINE fn;
+    void* arg;
+    const char* what;
+};
+std::vector<DeferredThread> g_deferredThreads;
+std::atomic<bool> g_gameRunning{false};
+SRWLOCK g_threadStartLock = SRWLOCK_INIT;
+
+void StartThreadNow(const DeferredThread& t) {
+    HANDLE thread = CreateThread(nullptr, 0, t.fn, t.arg, 0, nullptr);
+    if (thread)
+        CloseHandle(thread);
+    else
+        Log(LogLevel::Warn, "startup", "could not start the %s thread (Windows error %lu)", t.what, GetLastError());
+}
+
+void StartThreadWhenGameRuns(LPTHREAD_START_ROUTINE fn, void* arg, const char* what) {
+    AcquireSRWLockExclusive(&g_threadStartLock);
+    const bool now = g_gameRunning.load();
+    if (!now)
+        g_deferredThreads.push_back({fn, arg, what});
+    ReleaseSRWLockExclusive(&g_threadStartLock);
+    if (now)
+        StartThreadNow({fn, arg, what});
+}
+
+void OnGameRunning() {
+    if (g_gameRunning.load(std::memory_order_acquire))
+        return;
+    AcquireSRWLockExclusive(&g_threadStartLock);
+    std::vector<DeferredThread> pending;
+    if (!g_gameRunning.exchange(true))
+        pending.swap(g_deferredThreads);
+    ReleaseSRWLockExclusive(&g_threadStartLock);
+    for (const auto& t : pending)
+        StartThreadNow(t);
+}
+
+decltype(&RegisterClassExW) g_origRegisterClassExW = nullptr;
+decltype(&RegisterClassExA) g_origRegisterClassExA = nullptr;
+decltype(&RegisterClassW) g_origRegisterClassW = nullptr;
+decltype(&CreateWindowExW) g_origCreateWindowExW = nullptr;
+decltype(&CreateWindowExA) g_origCreateWindowExA = nullptr;
+
+ATOM WINAPI RegisterClassExWHook(const WNDCLASSEXW* c) {
+    OnGameRunning();
+    return g_origRegisterClassExW(c);
+}
+ATOM WINAPI RegisterClassExAHook(const WNDCLASSEXA* c) {
+    OnGameRunning();
+    return g_origRegisterClassExA(c);
+}
+ATOM WINAPI RegisterClassWHook(const WNDCLASSW* c) {
+    OnGameRunning();
+    return g_origRegisterClassW(c);
+}
+HWND WINAPI CreateWindowExWHook(DWORD ex, LPCWSTR cls, LPCWSTR name, DWORD style, int x, int y, int w, int h,
+                                HWND parent, HMENU menu, HINSTANCE inst, LPVOID param) {
+    OnGameRunning();
+    return g_origCreateWindowExW(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
+}
+HWND WINAPI CreateWindowExAHook(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int w, int h,
+                                HWND parent, HMENU menu, HINSTANCE inst, LPVOID param) {
+    OnGameRunning();
+    return g_origCreateWindowExA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
+}
+
+// From DllMain, whatever the build: the unsupported-build notice uses it too.
+void InstallGameRunningSignal() {
+    int hooked = 0;
+    hooked += HookImport("user32.dll", "RegisterClassExW", reinterpret_cast<void*>(&RegisterClassExWHook),
+                         reinterpret_cast<void**>(&g_origRegisterClassExW));
+    hooked += HookImport("user32.dll", "RegisterClassExA", reinterpret_cast<void*>(&RegisterClassExAHook),
+                         reinterpret_cast<void**>(&g_origRegisterClassExA));
+    hooked += HookImport("user32.dll", "RegisterClassW", reinterpret_cast<void*>(&RegisterClassWHook),
+                         reinterpret_cast<void**>(&g_origRegisterClassW));
+    hooked += HookImport("user32.dll", "CreateWindowExW", reinterpret_cast<void*>(&CreateWindowExWHook),
+                         reinterpret_cast<void**>(&g_origCreateWindowExW));
+    hooked += HookImport("user32.dll", "CreateWindowExA", reinterpret_cast<void*>(&CreateWindowExAHook),
+                         reinterpret_cast<void**>(&g_origCreateWindowExA));
+    if (!hooked) {
+        Log(LogLevel::Warn, "startup", "no window imports to wait for; the mod's threads start at once");
+        g_gameRunning = true;
+    }
 }
 
 #include "core/update_startup.inl"
@@ -539,6 +731,7 @@ void MaybeLogSummary() {
 DWORD WINAPI SummaryThread(void*) {
     for (;;) {
         Sleep(30000);
+        LogScriptMathStats(); // a warning, in every build
         MaybeLogSummary();
     }
 }
@@ -561,7 +754,9 @@ void Install(HMODULE self) {
         return;
     }
     alloc::Install(img, &Log); // before the game's CRT allocates anything
-    // The order is the one the features have always been installed in; the log follows it.
+    EnsureHooksInitialized();
+    g_hooks.BeginBatch();
+    // Phase 1: locate targets against the untouched binary, stage hooks and subscribe to hubs.
     // Outliner sorting.
     InstallFleets(img);
     InstallMegastructures(img);
@@ -574,10 +769,19 @@ void Install(HMODULE self) {
     InstallAiFleetTrace(self, img);
     InstallScriptStorage(self, img);
     InstallSpawnSystem(self, img); // after InstallBench: the console, tick and date hooks
+    InstallFastDistances(self, img);
+    InstallEmpireFocus(self, img);
+    InstallModifierCurve(self, img);
+    InstallModifierCascade(self, img);
+    InstallStockpileDecay(self, img); // after InstallBench: the new-day hook
+    InstallAchievements(self, img);
     // [speed] inside the simulation.
     InstallIntel(self, img);
     InstallCombat(self, img);
     InstallMegaAfford(self, img);
+    InstallAiDistance(self, img);
+    InstallShipModifiers(self, img);
+    InstallFactionApproval(self, img);
     // [numeric_fixes], with the AI's income target shortcut among them.
     InstallIncomeProduction(self, img);
     InstallIncomeArithmetic(self, img);
@@ -601,13 +805,22 @@ void Install(HMODULE self) {
     InstallShipStats(self, img);
     InstallComponentDamage(self, img);
     InstallForecastArithmetic(self, img);
+    InstallScriptMath(self, img);
     // [speed] while the game loads.
     InstallLexer(self, img);
+    InstallLogNewlines(self, img);
     InstallModifierDocs(self, img);
     InstallDeferredRefs(self, img);
+    InstallModifierLookup(self, img);
     InstallFileLookups(self);
+    InstallSaveFormat(self, img);
+    InstallSaveWriter(self, img);
+    InstallStartupLookups(self, img);
+    InstallScriptReader(self, img);
+    InstallGuiCaches(self, img);
     // [multiplayer]: reads the settings above from the ini, not their results.
-    InstallMpChecksum(self, img);
+    InstallFleetAutomation(self, img); // after InstallAiFixes (the wars' code it may rewrite)
+    InstallMpChecksum(self, img);      // after InstallFleetAutomation: what it installed
     // [interface].
     InstallContactsScroll(self, img);
     InstallViewNavigation(self, img);
@@ -615,17 +828,26 @@ void Install(HMODULE self) {
     InstallTextSelection(self, img);
     InstallStarbaseTemplates(self, img);
     InstallShipDesignLibrary(self, img);
+    InstallOutlinerWars(self, img);
     InstallUiCommandShortcuts(self, img);
+    // Phase 2: freeze hub subscriber lists, validate/commit all staged hook chains, lock stubs RX.
+    g_hubs.Freeze();
+    if (!g_hooks.CommitBatch())
+        Log(LogLevel::Error, "hooks", "one or more staged hook chains failed to commit");
+    else
+        Log(LogLevel::Info, "hooks", "committed %zu hook target(s), %zu layer(s)", g_hooks.TargetCount(),
+            g_hooks.LayerCount());
+    FinalizeExecutableMemory();
     Log(LogLevel::Stats, "startup", "setup_ms=%.0f", 1e3 * (Now() - t0) / g_qpcFreq.QuadPart);
     g_lastSummary = GetTickCount64();
 #ifdef SEF_DEV_STATS
     Log(LogLevel::Info, "startup", "dev build: statistics are collected and logged every 30 s");
-    HANDLE thread = CreateThread(nullptr, 0, &SummaryThread, nullptr, 0, nullptr);
-    if (thread)
-        CloseHandle(thread);
-    else
-        Log(LogLevel::Warn, "startup", "could not start the periodic stats thread (Windows error %lu)", GetLastError());
+    const bool summaries = true;
+#else
+    const bool summaries = g_scriptMathInstalled; // its warning is logged in every build
 #endif
+    if (summaries)
+        StartThreadWhenGameRuns(&SummaryThread, nullptr, "periodic stats");
 }
 
 } // namespace
@@ -636,7 +858,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         if (!alloc::g_settings.hostMatches)
             return TRUE; // other programs in the game folder: plain proxy
-        OpenLog(module);
+        ReloadIni(module);
+        OpenLog(module, IniInt(module, "logging", "keep_logs", 1) != 0, IniInt(module, "logging", "old_logs_limit", 10));
+        InstallGameRunningSignal(); // before anything asks for a thread
         const auto& result = gameversion::g_hostBuild;
         if (result.build) {
             Install(module);
@@ -646,11 +870,10 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         } else {
             Log(LogLevel::Error, "startup", "unsupported stellaris.exe SHA-256 %s; no patches installed", result.hash);
         }
-#ifdef SEF_DEV_STATS
-        // With SEF_AUDIT_EXIT set, end the process once every hook is in (see AuditWrite).
+        // With SEF_AUDIT_EXIT set, end the process once every hook is in: AuditWrite (dev) and the
+        // start-up test in tools/validate_builds.py, which reads the log.
         if (GetEnvironmentVariableA("SEF_AUDIT_EXIT", nullptr, 0))
-            TerminateProcess(GetCurrentProcess(), 0);
-#endif
+            TerminateProcess(GetCurrentProcess(), 0); // the log is flushed after every line
         StartNoticeAndUpdate(module);
     } else if (reason == DLL_PROCESS_DETACH) {
         StoreExit();

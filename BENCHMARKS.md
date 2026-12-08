@@ -75,3 +75,26 @@ hashes under `build/benchmarks/`.
 | SEF release benchmark DLL | `bcb6c5ca24a526a83ebdd238d62c0b640d2b1597915590c9a3d234c88f19de46` |
 | Baseline INI | `f8e8e5d69fe8bd970b4d4cece2d7c3b0bbc112e70bf330e51e3995e1ee2c4a9e` |
 | `lateGame.sav` | `38481eb1918472093656c6c9edc6c15feaf537c462d77b57d99ea517db4b9540` |
+
+## Late game on Steam 4.6.1
+
+Measured in December 2026 on two vanilla 4.6.1 saves of one AI-played game (Ryzen 7 9800X3D,
+8 cores / 16 threads), each run headless in observer mode for 2 warm-up and 150 measured days:
+a natural 2450 checkpoint (9,637 fleets, 20,239 ships) and a deliberately slow one with every AI
+given more techs, fleets and wars (71 wars, 12,697 fleets, 26,455 ships). Wall time per game day,
+release build:
+
+| Setting | Save | Off (ms/day) | On (ms/day) | Change |
+|---|---|---:|---:|---:|
+| `ai_distance_cache` | slow | 503.4 / 502.1 | 464.8 / 475.5 | −6.5% |
+| `fast_ship_modifiers` (with `ai_distance_cache`) | slow | mean 448.2 of 3 | mean 429.6 of 3 | −4.2% |
+| `fast_ship_modifiers` (with `ai_distance_cache`) | natural | mean 306.8 of 3 | mean 300.0 of 3 | −2.2% |
+
+The natural save's `ai_distance_cache` rounds varied by ±30 ms/day, more than its expected gain of
+about 1%. `fast_faction_approval` takes a faction demand's approval from 6.4 to 1.0 µs per call,
+about 48 ms of CPU per game day on the slow save (2.3–2.6% of the main thread); release runs were
+too noisy to resolve it in ms/day. `smooth_fleet_loop` cut frame gaps over 33 ms on the slow save
+from 81–133 to 56–73 per run, and the 95th-percentile gap from 35–43 to 26–30 ms, with no
+measurable cost. Each setting's verification mode found no differences from the game's own answers
+over these runs (11.1 million cached distances, 294 million ship modifier lookups, 1.1 million
+approvals).

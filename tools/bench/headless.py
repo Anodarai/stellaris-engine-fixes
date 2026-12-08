@@ -9,6 +9,7 @@ import configparser
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,23 @@ import tempfile
 from zipfile import BadZipFile
 
 import run
+
+
+def date_hours(date):
+    match = re.fullmatch(r"(\d{1,4})\.(\d{1,2})\.(\d{1,2})", date)
+    if not match:
+        raise run.BenchError("Use YYYY.MM.DD for game dates")
+    year, month, day = map(int, match.groups())
+    if not 1 <= month <= 12 or not 1 <= day <= 30:
+        raise run.BenchError("Use a Stellaris date with 30 days per month")
+    return 43800000 + 24 * (year * 360 + (month - 1) * 30 + day - 1)
+
+
+def days_until(date, save_hours, warmup_days):
+    days = (date_hours(date) - save_hours) // 24 - warmup_days
+    if days < 1:
+        raise run.BenchError("--until must follow the save date and warm-up")
+    return days
 
 
 def session(args):
@@ -36,7 +54,7 @@ def session(args):
     snapshots.mkdir()
     jobs = []
     report = {"mode": "headless" if args.headless["enabled"] == "1" else "private_desktop", "headless": args.headless,
-              "days": args.days, "warmup_days": args.warmup_days,
+              "days": args.days, "warmup_days": args.warmup_days, "observer": args.observe,
               "exe_sha256": run.sha256(game / "stellaris.exe"), "dll_sha256": run.sha256(args.dll),
               "ini_sha256": run.sha256(args.ini), "saves": [], "runs": []}
     for number, source in enumerate(args.saves, 1):
@@ -45,6 +63,16 @@ def session(args):
         date, hours = run.read_save(snapshot)
         report["saves"].append({"path": str(source.resolve()), "date": date, "sha256": run.sha256(snapshot)})
         jobs.append((snapshot, hours))
+    checkpoints = [date_hours(date) for date in args.checkpoint]
+    if args.until is not None:
+        args.days = days_until(args.until, jobs[0][1], args.warmup_days)
+        report["days"] = args.days
+    if checkpoints:
+        start = jobs[0][1] + 24 * args.warmup_days
+        if sorted(set(checkpoints)) != checkpoints or checkpoints[0] <= start or checkpoints[-1] > start + 24 * args.days:
+            raise run.BenchError("Checkpoint dates must be unique, increasing and within the measured days")
+        report["checkpoint_dates"] = [run.format_date(hours) for hours in checkpoints]
+        report["checkpoints"] = []
 
     result_file = output / "results.json"
 
@@ -66,12 +94,19 @@ def session(args):
         if "gamestate_dump" in metrics:
             print(f"   gamestate: {metrics['gamestate_dump']}", flush=True)
 
+    def record_checkpoint(date, path):
+        report["checkpoints"].append({"date": date, "path": str(path), "sha256": run.sha256(path)})
+        persist()
+        run.clear_status()
+        print(f"Checkpoint {date}: {path}", flush=True)
+
     persist()
     try:
         with run.benchmark_install(game, output, args.dll):
             save, hours = jobs[0]
             run.run_trial(args, game, output / "session", save, report["saves"][0]["date"], hours,
-                          args.warmup_days, args.days, None, None, next_saves=jobs[1:], on_result=record)
+                          args.warmup_days, args.days, None, None, next_saves=jobs[1:], on_result=record,
+                          checkpoints=checkpoints, on_checkpoint=record_checkpoint)
     except (Exception, KeyboardInterrupt) as exc:
         report.update(status="failed", error=str(exc) or type(exc).__name__)
         raise
@@ -85,7 +120,9 @@ def session(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     run.add_launch_arguments(parser)
-    parser.add_argument("--days", type=int, required=True, help="game days to measure for each save (1..3600)")
+    length = parser.add_mutually_exclusive_group(required=True)
+    length.add_argument("--days", type=int, help="game days to measure for each save (1..3600)")
+    length.add_argument("--until", help="stop one save at this exact game date (YYYY.MM.DD)")
     parser.add_argument("--warmup-days", type=int, default=0, help="extra game days before measuring (0..360)")
     parser.add_argument("--draw", action="store_true", help="the normal game: draw every frame ([headless] off)")
     parser.add_argument("--show-window", action="store_true", help="headless, but leave the game's window shown")
@@ -95,6 +132,12 @@ def main():
     parser.add_argument("--threads", type=int, default=0, help="the game's usable threads (0: from the processors)")
     parser.add_argument("--dump-gamestate", action="store_true",
                         help="write the game state as text after each run (debug_dumpgamestate), for comparisons")
+    parser.add_argument("--observe", action="store_true", help="enter and verify observer mode before unpausing")
+    parser.add_argument("--script-profiler", action="store_true",
+                        help="run the game's script profiler over the measured days; the run folder gets "
+                             "game-script_profiling.log and game-script_profiling_summary.log")
+    parser.add_argument("--checkpoint", action="append", default=[], metavar="YYYY.MM.DD",
+                        help="write a loadable checkpoint at this date (repeat with --until)")
     parser.add_argument("saves", type=Path, nargs="+", help="ordered .sav paths, including repeats")
     args = parser.parse_args()
     if not 0 <= args.threads <= 64:
@@ -106,8 +149,12 @@ def main():
                      "console": "0", "run_speed": "0"}
     if os.name != "nt":
         parser.error("Live benchmarking requires Windows")
-    if not 1 <= args.days <= 3600 or not 0 <= args.warmup_days <= 360 or len(args.saves) > 1000:
+    if ((args.days is not None and not 1 <= args.days <= 3600) or not 0 <= args.warmup_days <= 360 or len(args.saves) > 1000):
         parser.error("Use 1..3600 days, 0..360 warm-up days and at most 1000 saves")
+    if args.until is not None and len(args.saves) != 1:
+        parser.error("--until accepts one save")
+    if args.checkpoint and (args.until is None or len(args.checkpoint) > 1000):
+        parser.error("Use --until and at most 1000 checkpoint dates")
     if min(args.load_timeout, args.run_timeout, args.quit_timeout) < 1:
         parser.error("Timeouts must be positive")
     try:

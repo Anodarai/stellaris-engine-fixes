@@ -123,14 +123,17 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 2)
         return 2;
     auto game = gameversion::Read(argv[1]);
-    bool is460 = !strcmp(game.hash, "6b23d65a93d2a96b1544fed649d1f383a23e84dbe31082ee25897ab4cef0971c") ||
-                 !strcmp(game.hash, "a33b4fada490395abf20541b0aaf751c81cc5aa73173d34b1e18b54c7dddce71");
+    const bool is461 = !strcmp(game.hash, "9b78ebc26d2a11e08a9d19bd158cae23e3b01797eb96505c775311f375948c8f") ||
+                       !strcmp(game.hash, "2ba71a3d136941267fc15bbb62ec0269e7eb1dab27ad618398ffd3ccbad0f083");
+    const bool borealis =
+        is461 || !strcmp(game.hash, "6b23d65a93d2a96b1544fed649d1f383a23e84dbe31082ee25897ab4cef0971c") ||
+        !strcmp(game.hash, "a33b4fada490395abf20541b0aaf751c81cc5aa73173d34b1e18b54c7dddce71");
     HMODULE self = GetModuleHandleW(nullptr);
     const char* options[] = {
         "resource_amount_rounding",     "fixed_point_conversion",      "fleet_power_arithmetic",
         "resource_multiplication",      "stockpile_arithmetic",        "military_power_display",
         "diplomatic_weight_arithmetic", "fleet_stat_arithmetic",       "income_forecast_arithmetic",
-        "income_target_arithmetic",     "income_production_arithmetic"};
+        "income_target_arithmetic",     "income_production_arithmetic", "script_math_remainder"};
     auto ini = IniPath(self);
     for (auto option : options)
         if (!WritePrivateProfileStringA("numeric_fixes", option, "1", ini.c_str()))
@@ -138,6 +141,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!WritePrivateProfileStringA("speed", "fast_file_lookups", "1", ini.c_str()) ||
         !WritePrivateProfileStringA("speed", "batch_sidebar_layout", "1", ini.c_str()))
         return 2;
+    ReloadIni(self);
     auto mod = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!mod)
         return 2;
@@ -156,7 +160,7 @@ int wmain(int argc, wchar_t** argv) {
         memcpy(base + section[i].VirtualAddress, mapped + section[i].VirtualAddress, section[i].Misc.VirtualSize);
     g_base = reinterpret_cast<uintptr_t>(base);
     auto image = locate::Describe(base);
-    auto* boundedConversion = is460 ? fixedpointoverflow::LocateBoundedConversion(image) : nullptr;
+    auto* boundedConversion = borealis ? fixedpointoverflow::LocateBoundedConversion(image) : nullptr;
     std::string roundingError;
     auto* rounding = resourceoverflow::Locate(image, roundingError);
     uint8_t rounded[resourceoverflow::kSize];
@@ -185,6 +189,7 @@ int wmain(int argc, wchar_t** argv) {
     InstallShipStats(self, image);
     InstallComponentDamage(self, image);
     InstallForecastArithmetic(self, image);
+    InstallScriptMath(self, image);
     InstallFileLookups(self);
     int failures = 0;
     auto check = [&](bool valid, const char* name) {
@@ -195,8 +200,8 @@ int wmain(int argc, wchar_t** argv) {
     };
     check(g_ledgerOriginalAdd && g_ledgerOriginalRemove && g_ledgerOriginalConvert, "single stockpile hooks");
     check(expectRounding && memcmp(rounding, rounded, sizeof(rounded)) == 0, "whole-unit rounding");
-    check(g_fixedConversionInstalled == !is460, "fixed-point prerequisite");
-    if (is460)
+    check(g_fixedConversionInstalled == !borealis, "fixed-point prerequisite");
+    if (borealis)
         check(boundedConversion &&
                   locate::MatchAt(boundedConversion, locate::Parse(numericpatterns::kBoundedBinaryToDecimal460)),
               "bounded native fixed-point conversion retained");
@@ -215,7 +220,7 @@ int wmain(int argc, wchar_t** argv) {
             check((begin[i].at && begin[i].at[0] == 0xe9) == enabled, "arithmetic entry jump");
     };
     blocks(g_resourceLedger.batches, 2);
-    check(g_diplomacyArithmeticInstalled && g_diplomacyOverflow.blockCount == (is460 ? 34 : 35),
+    check(g_diplomacyArithmeticInstalled && g_diplomacyOverflow.blockCount == (borealis ? 34 : 35),
           "complete diplomatic arithmetic group");
     blocks(g_diplomacyOverflow.blocks, g_diplomacyOverflow.blockCount);
     blocks(g_numericDisplay.rounds, 8);
@@ -225,9 +230,19 @@ int wmain(int argc, wchar_t** argv) {
     blocks(g_diploVotes.blocks, 7);
     blocks(g_federationSums.blocks, federationsums::kCount);
     blocks(g_diploDisplay.blocks, diplodisplay::kCount);
-    check(g_incomeProduction.producers.count == (is460 ? 121 : 116), "all income atomic additions");
+    check(g_incomeProduction.producers.count == (borealis ? 121 : 116), "all income atomic additions");
     blocks(g_incomeProduction.producers.blocks.data(), g_incomeProduction.producers.count);
     blocks(g_incomeProduction.boundaries, 6);
+    check(g_incomeProduction.tables.countryReset == is461, "4.6.1 country reset layout");
+    if (is461) {
+        const auto& production = g_incomeProduction;
+        const auto* tables = production.tables.roots[0];
+        const auto* budget = production.tables.roots[1];
+        check(tables && budget && production.boundaries[0].at == tables + 0xed &&
+                  production.boundaries[1].at == budget + 0xec &&
+                  tables[0x5f] == 0xe8 && budget[0x66] == 0xe8,
+              "4.6.1 income hooks run after native country reset");
+    }
     for (auto original : g_incomeProduction.originals)
         hooks(true, "income production boundaries", original);
     blocks(&g_shipFormula.block, 1);
@@ -239,9 +254,17 @@ int wmain(int argc, wchar_t** argv) {
         hooks(true, "design cache entry hooks", g_designCache.originals[i]);
     hooks(true, "design cache helpers", g_designCache.originals[5], g_designCache.originals[6]);
     blocks(g_designCache.blocks, 6);
+    check(g_scriptMathInstalled && g_scriptMathAt && g_scriptMathAt[0] == 0xFF && g_scriptMathAt[1] == 0x25,
+          "script math remainder jump");
     check(g_filesOn && g_origCreateFileW && g_origGetAttributes, "file lookup import hooks");
-    if (!is460)
+    if (!borealis)
         check(TestSidebarLayout(self, image), "4.5.x left sidebar batch and final layout dispatch");
+    check(FinalizeExecutableMemory() && !g_execBlocks.empty(), "finalize executable stub blocks");
+    for (const ExecBlock& block : g_execBlocks) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        check(VirtualQuery(block.base, &mbi, sizeof(mbi)) && mbi.Protect == PAGE_EXECUTE_READ,
+              "stub block locked PAGE_EXECUTE_READ");
+    }
     if (!TestLedgerFallback()) {
         ++failures;
         puts("FAIL native stockpile fallback must check resource slots after an arithmetic fault");

@@ -6,6 +6,9 @@
 //  - The frame loop calls each visible effect button's update, which evaluates the button's
 //    `potential` and `allowed` triggers and rebuilds its tooltip. Each part is timed, per button
 //    definition.
+//  - Present gaps: the time between two presents, what the main thread did in it (HandleTurnTick's
+//    phases, frames drawn inside a tick, the normal frame), and how long each RenderFrame took. Logged
+//    when a sef_bench run ends (re/smooth_ui_461.md).
 // Every hook is a call-site redirect; nothing changes what the game does.
 namespace frameprobe {
 // Present wrapper, per deferred context: Finish, then Execute if the context's flag is set.
@@ -53,7 +56,7 @@ UpdateFn update;
 CheckFn potential, allowed;
 
 devstats::Timer finishExecuted, finishDiscarded, execute, clearImmediate, clearDeferred;
-devstats::Timer effectUpdate, effectPotential, effectAllowed;
+devstats::Timer effectUpdate, effectPotential, effectAllowed, effectNested;
 void* deferred[64];
 int deferredSeen;
 
@@ -80,6 +83,7 @@ void __fastcall Execute(void* immediate, void* list, int restore) {
 }
 
 void LogStats();
+void GapPresent();
 uint64_t presents;
 
 // The immediate context's ClearState comes first after each Present; every 2,000 presents the
@@ -88,10 +92,256 @@ void __fastcall Clear(void* ctx) {
     bool isDeferred = false;
     for (int i = 0; i < deferredSeen && !isDeferred; ++i)
         isDeferred = deferred[i] == ctx;
-    if (!isDeferred && ++presents % 2000 == 0)
-        LogStats();
+    // Without the Finish hook no deferred context is known: the first context cleared is the
+    // immediate one (it comes first after every Present), any other is deferred.
+    static void* immediate = nullptr;
+    if (!immediate && !isDeferred)
+        immediate = ctx;
+    isDeferred = isDeferred || ctx != immediate;
+    if (!isDeferred) {
+        GapPresent();
+        if (++presents % 2000 == 0)
+            LogStats();
+    }
     devstats::Scope s(isDeferred ? clearDeferred : clearImmediate);
     Slot<ClearFn>(ctx, clearSlot)(ctx);
+}
+
+// Present gaps. The timeline charges the main thread's time to the phase it is in (GapPhase in
+// bench_runtime.inl) until the next present; a sef_bench run collects every gap and logs them at its end.
+const char* const kGapNames[kGapPhases] = {"between ticks", "tick (other)", "micro", "ai", "daily",
+                                           "monthly", "yearly", "in-tick frame", "between-command frame"};
+int gapPhase = kGapOutside;
+LONGLONG gapSince, gapCharged[kGapPhases], lastPresent;
+bool gapCollect;
+struct LongGap {
+    float ms;
+    int32_t date, tick;
+    float phaseMs[kGapPhases];
+};
+std::vector<float>* gaps;                   // ms, every gap in the run
+std::vector<float>* inTickFrames;           // ms, every RenderFrame inside a tick
+std::vector<float>* betweenCommandFrames;   // ms, every RenderFrame between commands
+std::vector<LongGap>* longGaps;             // gaps over 20 ms
+double gapRunPhaseMs[kGapPhases];           // the whole run, by phase
+LONGLONG gapRunStart;
+
+double TicksMs(LONGLONG t) {
+    return 1e3 * static_cast<double>(t) / g_qpcFreq.QuadPart;
+}
+
+int __cdecl GapEnter(int phase) {
+    LONGLONG now = Now();
+    gapCharged[gapPhase] += now - gapSince;
+    gapSince = now;
+    int left = gapPhase;
+    gapPhase = phase;
+    return left;
+}
+
+void GapFrameDone(LONGLONG ticks, bool inTick) {
+    if (gapCollect)
+        (inTick ? inTickFrames : betweenCommandFrames)->push_back(static_cast<float>(TicksMs(ticks)));
+}
+
+void GapPresent() {
+    if (GetCurrentThreadId() != g_mainThread)
+        return;
+    GapEnter(gapPhase); // charge up to now
+    LONGLONG now = gapSince;
+    if (gapCollect && lastPresent) {
+        const float ms = static_cast<float>(TicksMs(now - lastPresent));
+        gaps->push_back(ms);
+        for (int i = 0; i < kGapPhases; ++i)
+            gapRunPhaseMs[i] += TicksMs(gapCharged[i]);
+        if (ms > 20.0f) {
+            LongGap g{ms, 0, 0, {}};
+            uint8_t* state = g_bench.gameState ? *g_bench.gameState : nullptr;
+            if (state) {
+                ReadInt(state + g_bench.stateDate, &g.date);
+                ReadInt(state + g_bench.stateTick, &g.tick);
+            }
+            for (int i = 0; i < kGapPhases; ++i)
+                g.phaseMs[i] = static_cast<float>(TicksMs(gapCharged[i]));
+            longGaps->push_back(g);
+        }
+    }
+    lastPresent = now;
+    memset(gapCharged, 0, sizeof(gapCharged));
+}
+
+float Percentile(std::vector<float>& v, double p) {
+    if (v.empty())
+        return 0.0f;
+    size_t k = static_cast<size_t>(p * (v.size() - 1) + 0.5);
+    std::nth_element(v.begin(), v.begin() + k, v.end());
+    return v[k];
+}
+
+void LogFrameTimes(const char* what, std::vector<float>& v) {
+    if (v.empty())
+        return;
+    double sum = 0;
+    for (float x : v)
+        sum += x;
+    float mx = *std::max_element(v.begin(), v.end());
+    Log(LogLevel::Stats, "frame_gaps", "%s: %zu, %.2f ms avg, p50 %.2f, p95 %.2f, p99 %.2f, max %.1f ms", what,
+        v.size(), sum / v.size(), Percentile(v, 0.5), Percentile(v, 0.95), Percentile(v, 0.99), mx);
+}
+
+void GapBench(bool start) {
+    if (start) {
+        gaps->clear();
+        inTickFrames->clear();
+        betweenCommandFrames->clear();
+        longGaps->clear();
+        memset(gapRunPhaseMs, 0, sizeof(gapRunPhaseMs));
+        gapRunStart = Now();
+        lastPresent = 0;
+        gapCollect = true;
+        return;
+    }
+    if (!gapCollect)
+        return;
+    gapCollect = false;
+    const double seconds = TicksMs(Now() - gapRunStart) / 1e3;
+    std::vector<float>& v = *gaps;
+    if (v.empty()) {
+        Log(LogLevel::Stats, "frame_gaps", "no presents in the run");
+        return;
+    }
+    size_t over20 = 0, over33 = 0, over50 = 0, over100 = 0, over250 = 0;
+    double longMs = 0;
+    for (float x : v) {
+        over20 += x > 20.0f;
+        over33 += x > 33.3f;
+        over50 += x > 50.0f;
+        over100 += x > 100.0f;
+        over250 += x > 250.0f;
+        if (x > 33.3f)
+            longMs += x;
+    }
+    const float mx = *std::max_element(v.begin(), v.end());
+    Log(LogLevel::Stats, "frame_gaps",
+        "%zu presents in %.1f s (%.1f per s); gap p50 %.2f ms, p90 %.2f, p95 %.2f, p99 %.2f, max %.1f; over 20 ms %zu, "
+        "over 33 ms %zu (%.1f s, %.0f%% of the run), over 50 ms %zu, over 100 ms %zu, over 250 ms %zu",
+        v.size(), seconds, v.size() / seconds, Percentile(v, 0.5), Percentile(v, 0.9), Percentile(v, 0.95),
+        Percentile(v, 0.99), mx, over20, over33, longMs / 1e3, 100.0 * longMs / 1e3 / seconds, over50, over100,
+        over250);
+    double total = 0;
+    for (double x : gapRunPhaseMs)
+        total += x;
+    std::string line;
+    for (int i = 0; i < kGapPhases; ++i) {
+        char part[96];
+        sprintf_s(part, "%s%s %.0f ms (%.1f%%)", i ? ", " : "", kGapNames[i], gapRunPhaseMs[i],
+                  total > 0 ? 100.0 * gapRunPhaseMs[i] / total : 0.0);
+        line += part;
+    }
+    Log(LogLevel::Stats, "frame_gaps", "main thread between presents: %s", line.c_str());
+    if (g_origFleetSerial)
+        Log(LogLevel::Stats, "frame_gaps", "smooth_fleet_loop: %llu checks, %llu frames drawn (counted since start)",
+            static_cast<unsigned long long>(g_fleetLoopChecks.load()),
+            static_cast<unsigned long long>(g_fleetLoopFrames.load()));
+    LogFrameTimes("RenderFrame inside ticks", *inTickFrames);
+    LogFrameTimes("RenderFrame between commands", *betweenCommandFrames);
+    // Gaps over 20 ms, by the phase that took most of the gap.
+    struct ByPhase {
+        size_t n = 0, over100 = 0;
+        double ms = 0, max = 0, own = 0;
+    } by[kGapPhases];
+    double charged[kGapPhases] = {};
+    for (const LongGap& g : *longGaps) {
+        int top = 0;
+        for (int i = 1; i < kGapPhases; ++i)
+            if (g.phaseMs[i] > g.phaseMs[top])
+                top = i;
+        ByPhase& b = by[top];
+        ++b.n;
+        b.over100 += g.ms > 100.0f;
+        b.ms += g.ms;
+        b.own += g.phaseMs[top];
+        b.max = (std::max)(b.max, static_cast<double>(g.ms));
+        for (int i = 0; i < kGapPhases; ++i)
+            charged[i] += g.phaseMs[i];
+    }
+    for (int i = 0; i < kGapPhases; ++i)
+        if (by[i].n)
+            Log(LogLevel::Stats, "frame_gaps",
+                "  gaps over 20 ms mostly in %s: %zu (%zu over 100 ms), %.0f ms in all, %.0f ms of it in %s, max %.1f ms",
+                kGapNames[i], by[i].n, by[i].over100, by[i].ms, by[i].own, kGapNames[i], by[i].max);
+    line.clear();
+    for (int i = 0; i < kGapPhases; ++i) {
+        char part[80];
+        sprintf_s(part, "%s%s %.0f", i ? ", " : "", kGapNames[i], charged[i]);
+        line += part;
+    }
+    Log(LogLevel::Stats, "frame_gaps", "  inside gaps over 20 ms (ms): %s", line.c_str());
+    std::vector<LongGap> top(*longGaps);
+    std::sort(top.begin(), top.end(), [](const LongGap& a, const LongGap& b) { return a.ms > b.ms; });
+    for (size_t k = 0; k < top.size() && k < 20; ++k) {
+        const LongGap& g = top[k];
+        line.clear();
+        for (int i = 0; i < kGapPhases; ++i) {
+            if (g.phaseMs[i] < 0.5f)
+                continue;
+            char part[64];
+            sprintf_s(part, "%s%s %.1f", line.empty() ? "" : ", ", kGapNames[i], g.phaseMs[i]);
+            line += part;
+        }
+        Log(LogLevel::Stats, "frame_gaps", "  longest %zu: %.1f ms, %s tick %d: %s", k + 1, g.ms,
+            FormatDate(g.date).c_str(), g.tick, line.c_str());
+    }
+}
+
+// HandleTurnTick's phase calls, redirected to these: each marks its phase around the original.
+using PhaseFn = void(__fastcall*)(uint8_t*);
+PhaseFn phaseFns[kGapPhases];
+template <int P> void __fastcall PhaseHook(uint8_t* state) {
+    int left = GapEnter(P);
+    phaseFns[P](state);
+    GapEnter(left);
+}
+
+void GapFrameDoneCb(bool inTick, int64_t ticks, void*) {
+    GapFrameDone(ticks, inTick);
+}
+
+bool InstallGaps(std::string& error) {
+    locate::TickPhaseCalls calls;
+    if (!g_bench.turnTick || !RenderFrameHubReady()) {
+        error = "the tick hooks are not installed";
+        return false;
+    }
+    if (!locate::LocateTickPhases(g_bench, calls, error))
+        return false;
+    struct {
+        uint8_t* call;
+        int phase;
+        void* hook;
+    } sites[] = {{calls.micro, kGapMicro, reinterpret_cast<void*>(&PhaseHook<kGapMicro>)},
+                 {calls.ai, kGapAI, reinterpret_cast<void*>(&PhaseHook<kGapAI>)},
+                 {calls.daily, kGapDaily, reinterpret_cast<void*>(&PhaseHook<kGapDaily>)},
+                 {calls.monthly, kGapMonthly, reinterpret_cast<void*>(&PhaseHook<kGapMonthly>)},
+                 {calls.yearly, kGapYearly, reinterpret_cast<void*>(&PhaseHook<kGapYearly>)}};
+    for (auto& s : sites)
+        phaseFns[s.phase] = reinterpret_cast<PhaseFn>(locate::RelTarget(s.call + 1, s.call + 5));
+    gaps = new std::vector<float>();
+    inTickFrames = new std::vector<float>();
+    betweenCommandFrames = new std::vector<float>();
+    longGaps = new std::vector<LongGap>();
+    gaps->reserve(1 << 16);
+    gapSince = Now();
+    for (auto& s : sites) {
+        if (!RedirectCall(s.call, s.hook)) {
+            error = "could not redirect a tick phase call";
+            return false; // the ones already redirected only mark phases
+        }
+    }
+    g_hubs.SubscribeRenderAfter("frame_probe", &GapFrameDoneCb);
+    g_gapBench = &GapBench;
+    g_gapEnter = &GapEnter;
+    return true;
 }
 
 // Per button definition, for the summary's slowest entries. Main thread only.
@@ -171,6 +421,8 @@ void UpdateTimed(uint8_t* button) {
     LONGLONG t = devstats::Ticks() - start;
     inUpdate = false;
     effectUpdate.Add(t);
+    if (g_renderDepth)
+        effectNested.Add(t);
     if (current) {
         ++current->calls;
         current->total += t;
@@ -341,27 +593,36 @@ bool RedirectVirtualCall(uint8_t* call, const void* hook, size_t* slot) {
 }
 
 bool Install(const locate::Image& img, std::string& error) {
-    auto* finish = locate::FindOne(img, "present wrapper finish", kFinish, error);
+    // The Finish/Execute timing is optional: its pattern predates 4.6.1's present wrapper.
+    std::string finishError;
+    auto* finish = locate::FindOne(img, "present wrapper finish", kFinish, finishError);
     auto* clear = locate::FindOne(img, "post-present ClearState", kClear, error);
     auto* loop = locate::FindOne(img, "effect button frame loop", kEffectLoop, error);
     auto* checks = locate::FindOne(img, "effect button checks", kEffectChecks, error);
-    if (!finish || !clear || !loop || !checks)
+    if (!clear || !loop || !checks)
         return false;
     auto* updateFn = locate::RelTarget(loop + kEffectUpdate + 1, loop + kEffectUpdate + 5);
     if (locate::FunctionStart(img, checks, true) != updateFn) {
         error = "effect button checks are outside the update the frame loop calls";
         return false;
     }
-    listOffset = static_cast<uint32_t>(locate::Disp32(finish + kFinishList));
-    flagOffset = static_cast<uint32_t>(locate::Disp32(finish + kFinishFlag));
     defOffset = static_cast<uint32_t>(locate::Disp32(checks + kEffectDef));
     effectCount = reinterpret_cast<int*>(locate::RelTarget(loop + kEffectCount, loop + 7));
     update = reinterpret_cast<UpdateFn>(updateFn);
     potential = reinterpret_cast<CheckFn>(locate::RelTarget(checks + kPotentialCall + 1, checks + kPotentialCall + 5));
     allowed = reinterpret_cast<CheckFn>(locate::RelTarget(checks + kAllowedCall + 1, checks + kAllowedCall + 5));
-    if (!RedirectVirtualCall(finish + kFinishCall, &Finish, &finishSlot) ||
-        !RedirectVirtualCall(finish + kExecuteCall, &Execute, &executeSlot) ||
-        !RedirectVirtualCall(clear + kClearCall, &Clear, &clearSlot) ||
+    if (finish) {
+        listOffset = static_cast<uint32_t>(locate::Disp32(finish + kFinishList));
+        flagOffset = static_cast<uint32_t>(locate::Disp32(finish + kFinishFlag));
+        if (!RedirectVirtualCall(finish + kFinishCall, &Finish, &finishSlot) ||
+            !RedirectVirtualCall(finish + kExecuteCall, &Execute, &executeSlot)) {
+            error = "could not redirect the present wrapper's Finish";
+            return false;
+        }
+    } else {
+        Log(LogLevel::Info, "frame_probe", "%s; command list timing is off", finishError.c_str());
+    }
+    if (!RedirectVirtualCall(clear + kClearCall, &Clear, &clearSlot) ||
         !RedirectCall(loop + kEffectUpdate, &Update) || !RedirectCall(checks + kPotentialCall, &Potential) ||
         !RedirectCall(checks + kAllowedCall, &Allowed)) {
         error = "could not redirect a probed call";
@@ -381,13 +642,13 @@ void LogStats() {
         "deferred %llu (%.3f ms); per present: finish %.1f us, execute %.1f us, deferred clear %.1f us",
         ci.calls, deferredSeen, fe.calls, fe.ms, fe.AvgUs(), fe.maxUs, fd.calls, fd.ms, fd.AvgUs(), fd.maxUs,
         ex.ms, ci.ms, cd.calls, cd.ms, 1e3 * (fe.ms + fd.ms) / frames, 1e3 * ex.ms / frames, 1e3 * cd.ms / frames);
-    auto up = effectUpdate.Take(), po = effectPotential.Take(), al = effectAllowed.Take();
+    auto up = effectUpdate.Take(), po = effectPotential.Take(), al = effectAllowed.Take(), en = effectNested.Take();
     int buttons = ButtonCount();
     Log(LogLevel::Stats, "frame_probe",
         "effect buttons: %d registered, %llu updates (%.1f per present), %.3f ms (%.1f us avg, max %.0f); "
-        "potential %.3f ms, allowed %.3f ms, rest %.3f ms; per present %.1f us",
+        "potential %.3f ms, allowed %.3f ms, rest %.3f ms; per present %.1f us; in RenderFrame %llu updates, %.3f ms",
         buttons, up.calls, up.calls / frames, up.ms, up.AvgUs(), up.maxUs, po.ms, al.ms, up.ms - po.ms - al.ms,
-        1e3 * up.ms / frames);
+        1e3 * up.ms / frames, en.calls, en.ms);
     if (skipHidden) {
         Log(LogLevel::Stats, "frame_probe", "effect buttons: %llu hidden updates skipped", skipped);
         skipped = 0;
@@ -451,12 +712,19 @@ void InstallFrameProbe(HMODULE self, const locate::Image& img) {
         return;
 #ifdef SEF_DEV_STATS
     std::string error;
-    if (!frameprobe::Install(img, error))
+    const bool presentHook = frameprobe::Install(img, error);
+    if (!presentHook)
         Log(LogLevel::Error, "frame_probe", "%s", error.c_str());
     else if (!frameprobe::InstallPopulation(img, error))
         Log(LogLevel::Error, "frame_probe", "population: %s", error.c_str());
     else
         Log(LogLevel::Info, "frame_probe", "installed");
+    if (presentHook) {
+        if (frameprobe::InstallGaps(error))
+            Log(LogLevel::Info, "frame_probe", "present gaps: installed; logged when a sef_bench run ends");
+        else
+            Log(LogLevel::Error, "frame_probe", "present gaps: %s", error.c_str());
+    }
     frameprobe::defs = new frameprobe::DefStats[frameprobe::kMaxDefs];
     if (frameprobe::update &&
         IniOnLogged(self, "diagnostics", "frame_probe_effect_tick", false, "frame_probe")) {

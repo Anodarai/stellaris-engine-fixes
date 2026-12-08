@@ -37,9 +37,11 @@ the code that uses them.
 
 ## Log format
 
-`stellaris-engine-fixes.log` is written beside the DLL and replaced at each launch. It can be
-read while the game is running, and records are flushed as they are written. Keep a copy
-before restarting when investigating a problem.
+`stellaris-engine-fixes.log` is written beside the DLL and started anew at each launch. With
+`[logging] keep_logs=1` (the default) the previous launch's log is first moved to `sefdata\logs\`,
+named after when it was last written (UTC), and `old_logs_limit` (10) of them are kept; with
+`keep_logs=0` it is overwritten. The log can be read while the game is running, and records are
+flushed as they are written.
 
 Every record contains a UTC timestamp with millisecond precision, a level, a component, and a
 message. For example:
@@ -172,6 +174,12 @@ report includes executable hashes and the DLL hash when available. For the exact
 pattern tests to check their expected addresses; other builds receive the normal pattern
 checks.
 
+The last executable-specific test, `startup`, runs each executable as `stellaris.exe` with the
+built DLL and INI until every hook is installed, and fails on a crash or any `ERROR` line in the
+log. It borrows the game's other DLLs from `--steam-game` and `--gog-game` (defaults: the usual
+Steam and GOG Galaxy folders) and is skipped when they are missing or don't load; `--skip-startup`
+leaves it out. It cannot see hooks that only misbehave once a game is running.
+
 Linux executables discovered under names such as `stellaris_454_linux` receive only an ELF
 architecture check and a hash for inventory. They are not exercised by the Windows DLL tests,
 and the runner still requires at least one Windows executable. Multiplayer harnesses use
@@ -190,15 +198,19 @@ workflow replaces live gameplay testing, and multiplayer has not been tested at 
 | `src/dllmain.cpp` | DLL initialization, feature installation and shared hook helpers. |
 | `src/core/` | Pattern scanning, logging, shared game types, proxy exports, the release version and the supported game builds (`supported_game_builds.inc`, SHA-256 per build). |
 | `src/galaxy/` | Optional fixes for systems spawned during play: hyperlane choice and distances. |
-| `src/interface/` | Shortcuts, view navigation, starbase templates and the ship design library. |
-| `src/performance/` | Memory allocation, outliner sorting, loading and simulation shortcuts, frame pacing, headless mode and benchmarking. |
+| `src/gameplay/` | Optional gameplay changes (`[gameplay]`) and modded achievements (`[achievements]`). |
+| `src/automation/` | The fleet automation toggles (`[fleet_automation]`). |
+| `src/interface/` | Shortcuts, view navigation, starbase templates, the ship design library and the outliner's Wars group. |
+| `src/performance/` | Memory allocation, outliner sorting, loading, saving, simulation and interface shortcuts, frame pacing, headless mode and benchmarking. |
 | `src/ai/`, `src/numeric/` | Optional AI and overflow fixes. |
 | `src/storage/` | Script stores, experimental multiplayer synchronization and the settings checksum. |
-| `mods/` | Included game mods, described in the [README](../README.md#included-mods). |
+| `mods/` | Included game mods, listed in the [detailed guide](DETAILS.md#optional-launcher-mods). |
 | `updater/` | `sef-updater.exe`: the startup update check, install after exit and INI merge. |
+| `release-ini.ps1` | Writes the release INI without the `*_verify` settings and `[diagnostics]`. |
 | `package-release.ps1` | Builds the release, runs the updater's self-test and writes the ZIP and the game-hash list that the updater requires. |
 | `test/` | Native unit tests and executable-specific harnesses. |
 | `tools/validate_builds.py` | The local validation runner. |
+| `tools/bench/` | The benchmark runners ([README](../tools/bench/README.md)); `tools/script_profile.py` ranks the game's script profiler output. |
 | `third_party/mimalloc/` | The bundled mimalloc library and its MIT license. |
 
 Game executables are supplied locally for validation and are not distributed with this project.

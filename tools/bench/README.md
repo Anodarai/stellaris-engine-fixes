@@ -22,6 +22,14 @@ queue share one playset and one SEF configuration. The default warm-up is zero, 
 advances exactly 90 days from each save. Adding three warm-up days advances 93 and measures the
 final 90.
 
+For checkpoint fixtures, pass one starting save, `--until YYYY.MM.DD`, and a `--checkpoint YYYY.MM.DD`
+for each save date in increasing order. Add `--observe` to hand the played empire to the AI first
+(the console's `observe`). For example, `--until 2450.01.01 --checkpoint 2300.01.01 --checkpoint 2350.01.01
+--checkpoint 2400.01.01 --checkpoint 2450.01.01` produces four saves from the same playthrough.
+The runner pauses at each checkpoint and verifies the native `.sav` archive before resuming.
+It keeps each verified save in the output folder's `checkpoints` directory as soon as it is ready.
+For multi-hour runs, raise the default 1,800-second limit with `--run-timeout`.
+
 The game starts on a private Windows desktop with SEF's `[headless]` mode on
 ([re/headless.md](../../re/headless.md)): in a loaded game nothing is drawn or presented, frames
 don't wait for vsync or a frame cap, its windows stay hidden, and it has no sound. The main menu and load screens
@@ -36,13 +44,15 @@ still draw, so the game still needs a working Direct3D 11 device.
 | `--warp` | create the Direct3D 11 device on WARP, the CPU renderer |
 | `--show-window` | leave the (frozen) window shown |
 | `--dump-gamestate` | after each run, write the game state as text (`dump_sef_run<n>.sav.txt` in the run folder) |
+| `--script-profiler` | run the game's `script_profiler` over the measured days; the run folder gets `game-script_profiling.log` and `game-script_profiling_summary.log` (`tools/script_profile.py` ranks them). It roughly doubles ms/day |
 
 `compare_dumps.py a.sav.txt b.sav.txt` compares two dumps. The game is not reproducible from a save
 on several threads (re/ai.md 2.7), so compare dumps from runs with `--affinity 2` (one processor).
 The runner checks the game log for the settings it asked for.
 
-While a save runs, the terminal shows the game's status every 5 seconds, overwritten in place:
-date, days per second, speed or paused, live fleets and ships, memory. The mod logs these as
+While a save runs, the terminal shows the game's status every 5 seconds, overwritten in place.
+The status includes the real-time UTC timestamp, game date, days per second, speed or paused,
+live fleets and ships, and memory. The mod logs these as
 `status` lines in `stellaris-engine-fixes.log`.
 
 It uses the game's in-session Load action for subsequent saves. Each completed run is written to

@@ -30,28 +30,37 @@ shipyardreinforce::Exclusions g_noReinforce;
 std::mutex g_noReinforceLock;
 std::atomic<size_t> g_noReinforceCount{0};
 std::atomic<bool> g_reinforceOn{false};
+// Minimum stockpile reserve for starbase templates, per save; guarded by the template lock.
+starbasetemplates::ReserveConfig g_starbaseReserve;
+std::atomic<bool> g_starbaseReserveOn{false};
+inline bool AnyStarbaseFeatureOn() {
+    return g_starbaseTemplatesOn || g_autoUpgradeOn || g_reinforceOn;
+}
 bool StoreMultiplayer();
 constexpr char kStarbaseLibraryKey[] = "sef.starbase.templates.v1";
 constexpr char kStarbaseJobsKey[] = "sef.starbase.jobs.v1";
 constexpr char kAutoUpgradeKey[] = "sef.starbase.autoupgrade.v1";
 constexpr char kNoReinforceKey[] = "sef.starbase.noreinforce.v1";
+constexpr char kStarbaseReserveKey[] = "sef.starbase.reserve.v1";
 
 // Called with g_storeLock held. A refused serialization leaves existing data intact.
 bool CaptureStarbaseTemplates() {
-    if (!g_starbaseTemplatesOn || StoreMultiplayer())
+    if (!AnyStarbaseFeatureOn() || StoreMultiplayer())
         return true;
     std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
     pdxstore::Store global = g_globalStore, save = g_saveStore;
-    if (!global.Set(kStarbaseLibraryKey, g_starbaseGlobalLibrary.Serialize(true)))
-        return false;
-    if (g_starbaseLocalLibrary.library.empty())
-        save.Remove(kStarbaseLibraryKey);
-    else if (!save.Set(kStarbaseLibraryKey, g_starbaseLocalLibrary.Serialize(true)))
-        return false;
-    if (g_starbaseTemplates.jobs.empty())
-        save.Remove(kStarbaseJobsKey);
-    else if (!save.Set(kStarbaseJobsKey, g_starbaseTemplates.Serialize(false)))
-        return false;
+    if (g_starbaseTemplatesOn) {
+        if (!global.Set(kStarbaseLibraryKey, g_starbaseGlobalLibrary.Serialize(true)))
+            return false;
+        if (g_starbaseLocalLibrary.library.empty())
+            save.Remove(kStarbaseLibraryKey);
+        else if (!save.Set(kStarbaseLibraryKey, g_starbaseLocalLibrary.Serialize(true)))
+            return false;
+        if (g_starbaseTemplates.jobs.empty())
+            save.Remove(kStarbaseJobsKey);
+        else if (!save.Set(kStarbaseJobsKey, g_starbaseTemplates.Serialize(false)))
+            return false;
+    }
     if (g_autoUpgradeOn) {
         if (g_autoUpgrade.bases.empty())
             save.Remove(kAutoUpgradeKey);
@@ -63,6 +72,12 @@ bool CaptureStarbaseTemplates() {
         if (g_noReinforce.bases.empty())
             save.Remove(kNoReinforceKey);
         else if (!save.Set(kNoReinforceKey, g_noReinforce.Serialize()))
+            return false;
+    }
+    if (g_starbaseReserveOn) {
+        if (g_starbaseReserve.IsDefault())
+            save.Remove(kStarbaseReserveKey);
+        else if (!save.Set(kStarbaseReserveKey, g_starbaseReserve.Serialize()))
             return false;
     }
     g_globalStore = std::move(global);
@@ -80,12 +95,13 @@ void RestoreStarbaseTemplateJobs() {
     g_starbaseTemplates.inFlight.clear();
     g_autoUpgrade.bases.clear();
     g_autoUpgradeLast.clear();
+    g_starbaseReserve = {};
     {
         std::lock_guard<std::mutex> reinforceLock(g_noReinforceLock);
         g_noReinforce.bases.clear();
         g_noReinforceCount = 0;
     }
-    if (!g_starbaseTemplatesOn || StoreMultiplayer())
+    if (!AnyStarbaseFeatureOn() || StoreMultiplayer())
         return;
     const auto* schedule = g_autoUpgradeOn ? g_saveStore.Get(kAutoUpgradeKey) : nullptr;
     if (schedule && !g_autoUpgrade.Deserialize(*schedule)) {
@@ -99,6 +115,14 @@ void RestoreStarbaseTemplateJobs() {
             Log(LogLevel::Error, "shipyard_reinforce", "invalid saved shipyard list; checkbox off to preserve sidecar");
         }
         g_noReinforceCount = g_noReinforce.bases.size();
+    }
+    if (!g_starbaseTemplatesOn)
+        return;
+    if (const auto* reserve = g_starbaseReserveOn ? g_saveStore.Get(kStarbaseReserveKey) : nullptr) {
+        if (!g_starbaseReserve.Deserialize(*reserve)) {
+            g_starbaseReserveOn = false;
+            Log(LogLevel::Error, "starbase_templates", "invalid saved stockpile reserve; reserve off to preserve sidecar");
+        }
     }
     const auto* library = g_saveStore.Get(kStarbaseLibraryKey);
     if (library && !g_starbaseLocalLibrary.Deserialize(*library, true)) {

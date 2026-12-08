@@ -12,10 +12,20 @@
 #include "../src/ai/aiwarguard.h"
 #include "../src/ai/ai_patterns.h"
 #include "../src/core/locate.h"
+#include "../src/gameplay/achievements_patterns.h"
+#include "../src/gameplay/empirefocus_patterns.h"
+#include "../src/gameplay/modifiercurve_patterns.h"
+#include "../src/gameplay/stockpiledecay_patterns.h"
+#include "../src/gameplay/modifiercascade_patterns.h"
+#include "../src/numeric/scriptmath.h"
 #include "../src/interface/uinavigation_runtime.h"
 #include "../src/performance/heap_patterns.h"
 #include "../src/performance/outliner_patterns.h"
+#include "../src/performance/save_patterns.h"
+#include "../src/performance/startup_patterns.h"
+#include "../src/performance/gui_cache_patterns.h"
 #include "../src/performance/speed_patterns.h"
+#include "../src/performance/modifierlookup.h"
 #include "../src/performance/tick_patterns.h"
 #include "../src/performance/headless_patterns.h"
 #include "../src/storage/storage_patterns.h"
@@ -315,6 +325,22 @@ int main(int argc, char** argv) {
     expect("stateTick", bench.stateTick, 0x8);
     expect("stateDate", bench.stateDate, 0xc0);
     expect("RenderFrame", rva(bench.renderFrame), 0x24bdd0);
+    locate::TickPhaseCalls phases;
+    if (!locate::LocateTickPhases(bench, phases, error)) {
+        printf("FAIL tick phases: %s\n", error.c_str());
+        ++failures;
+    } else {
+        printf("tick phase calls: micro +%llX, AI +%llX, daily +%llX, monthly +%llX, yearly +%llX\n",
+               rva(phases.micro), rva(phases.ai), rva(phases.daily), rva(phases.monthly), rva(phases.yearly));
+        locate::FleetLoopCall loop;
+        if (!locate::LocateFleetLoop(img, phases, loop, error)) {
+            printf("FAIL MicroUpdate fleet loop: %s\n", error.c_str());
+            ++failures;
+        } else {
+            printf("MicroUpdate fleet loop: targeting call +%llX, MicroUpdateSerial call +%llX\n",
+                   rva(loop.targetsCall), rva(loop.serialCall));
+        }
+    }
     locate::BenchControls controls;
     if (!locate::LocateBenchControls(img, bench, controls, error)) {
         printf("FAIL benchmark controls: %s\n", error.c_str());
@@ -337,6 +363,10 @@ int main(int argc, char** argv) {
     }
     if (!locate::LocateGamestateDump(img, error)) {
         printf("FAIL gamestate dump: %s\n", error.c_str());
+        return 1;
+    }
+    if (!locate::LocateScriptProfiler(img, error)) {
+        printf("FAIL script profiler: %s\n", error.c_str());
         return 1;
     }
     locate::HeadlessLocations headless;
@@ -393,7 +423,14 @@ int main(int argc, char** argv) {
         printf("FAIL script storage: %s\n", error.c_str());
         return 1;
     }
+    locate::LocalObserved observed;
+    if (!locate::LocateLocalObserved(img, readExecute, observed, error)) {
+        printf("FAIL local observed country: %s\n", error.c_str());
+        return 1;
+    }
     printf("located script storage\n");
+    expect("CGameState::GetLocalObserved", rva(observed.get), 0x2659f0);
+    expect("country id offset", observed.countryId, 0x20);
     expect("AccessVariablePointer", rva(vars.access), 0x9f7df0);
     expect("GetVariablePointer", rva(vars.get), 0x9f7ec0);
     expect("variables find", rva(vars.find), 0x227390);
@@ -466,6 +503,105 @@ int main(int argc, char** argv) {
     expect("CanAfford", rva(afford.canAfford), 0xd50770);
     expect("FindBestPositionForMegaStructure", rva(afford.findBest), 0xbd7df0);
 
+    locate::AiDistanceLocations aiDist;
+    if (!locate::LocateAiDistance(img, aiDist, error)) {
+        printf("FAIL AI fleet distance sort: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the AI's fleet distance sort\n");
+    expect("GetDistance", rva(aiDist.getDistance), 0x6a0400);
+    expect("fleet sort insertion call", rva(aiDist.insertionCall), 0xc01b6a + 44);
+    expect("fleet sort stable call", rva(aiDist.stableCall), 0xc01b6a + 122);
+
+    locate::ShipModifierLocations shipMod;
+    if (!locate::LocateShipModifiers(img, shipMod, error)) {
+        printf("FAIL ship modifier lookups: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the ship modifier lookups\n");
+    expect("CShipSize::GetModifierValue", rva(shipMod.getValue), 0xd29dd0);
+
+    // 4.6.0 and later only; 4.5.x works approval out differently and the setting says so.
+    locate::FactionApprovalLocations faction;
+    if (!locate::LocateFactionApproval(img, faction, error)) {
+        if (locate::IsLoadRequestBuild(img)) {
+            printf("FAIL faction approval: %s\n", error.c_str());
+            ++failures;
+        } else {
+            printf("SKIP faction approval (before 4.6.0): %s\n", error.c_str());
+        }
+    } else {
+        printf("located the faction approval: CalcApprovalEffect 0x%llX, IsFulfilled 0x%llX, multiplier 0x%llX\n",
+               rva(faction.calcApproval), rva(faction.isFulfilled), rva(faction.multiplier));
+        printf("  approval +0x%X/+0x%X, types 0x%X/0x%X, faction country +0x%X, country id +0x%X, "
+               "modifiers +0x%X/+0x%X\n",
+               faction.approval[0], faction.approval[1], faction.type[0], faction.type[1], faction.factionCountry,
+               faction.countryId, faction.countryModifier, faction.factionModifier);
+        if (faction.type[0] == faction.type[1] || faction.approval[0] == faction.approval[1]) {
+            printf("FAIL faction approval: both branches read the same approval or modifier type\n");
+            ++failures;
+        }
+    }
+
+    uint8_t* focusCheck = empirefocus::LocateCardCheck(img, error);
+    if (!focusCheck) {
+        printf("FAIL empire focus card check: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the empire focus card check at 0x%llX\n", rva(focusCheck));
+    expect("focus card check", rva(focusCheck), 0x96a131 + empirefocus::kEvaluateCall);
+
+    uint8_t* checksumFlag = achievements::LocateChecksumFlag(img, error);
+    if (!checksumFlag) {
+        printf("FAIL achievement checksum flag: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the achievement checksum flag at 0x%llX\n", rva(checksumFlag));
+    expect("achievement checksum flag", rva(checksumFlag), 0x1b97d2 + achievements::kSetz);
+
+    modifiercurve::Locations curve;
+    if (!modifiercurve::Locate(img, curve, error)) {
+        printf("FAIL modifier add functions: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the modifier add functions at 0x%llX, 0x%llX, 0x%llX (definitions 0x%llX, stride 0x%X, "
+           "category +0x%X, mask +0x%X, types +0x%X/+0x%X, entries +0x%X/+0x%X)\n",
+           rva(curve.addEntry), rva(curve.addEntryScaled), rva(curve.addValueOnly),
+           rva(reinterpret_cast<uint8_t*>(curve.definitions)), curve.stride, curve.category, curve.mask, curve.types,
+           curve.count, curve.entries, curve.entryCount);
+    expect("AddModifierEntry", rva(curve.addEntry), 0x231400);
+    expect("AddModifierEntry (scaled)", rva(curve.addEntryScaled), 0x231640);
+    expect("AddModifierValueOnly", rva(curve.addValueOnly), 0x3e6aa0);
+    if (curve.stride != 0xb0 || curve.category != 0x9c || curve.mask != 0xac || curve.types != 0x10 ||
+        curve.count != 0x1c || curve.entries != 0x38 || curve.entryCount != 0x44) {
+        printf("FAIL modifier layout differs from 4.5.2-4.6.1's\n");
+        ++failures;
+    }
+    stockpiledecay::Locations stockpile;
+    if (!stockpiledecay::Locate(img, stockpile, error)) {
+        printf("FAIL stockpile cap: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the stockpile cap: CapTable 0x%llX, SetResource 0x%llX, GetResource 0x%llX (resources 0x%llX "
+           "+0x%X, index +0x%X, country module +0x%X, IsValid slot +0x%X)\n",
+           rva(stockpile.capTable), rva(stockpile.setResource), rva(stockpile.getResource),
+           rva(reinterpret_cast<uint8_t*>(stockpile.resources)), stockpile.resourceArray, stockpile.resourceIndex,
+           stockpile.countryModule, stockpile.moduleValidSlot);
+    expect("CEconomyCountryModule::CapTable", rva(stockpile.capTable), 0x7fefd0);
+    expect("CEconomyCountryModule::SetResource", rva(stockpile.setResource), 0x7feee0);
+    if (stockpile.resourceArray != (locate::IsLoadRequestBuild(img) ? 0x58u : 0x8u) ||
+        stockpile.resourceIndex != (locate::IsLoadRequestBuild(img) ? 0x8u : 0x18u)) {
+        printf("FAIL stockpile cap: the resource layout is not 4.5's or 4.6's\n");
+        ++failures;
+    }
+    uint8_t* mathRemainder = scriptmath::LocateRemainder(img, error);
+    if (!mathRemainder) {
+        printf("FAIL script math remainder: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the script math remainder at 0x%llX\n", rva(mathRemainder));
+    expect("script math remainder", rva(mathRemainder), 0x1bb34d0);
+
     locate::IncomeTargetLocations income;
     if (!locate::LocateIncomeTarget(img, income, error)) {
         printf("FAIL AI income targets: %s\n", error.c_str());
@@ -487,6 +623,8 @@ int main(int argc, char** argv) {
         {"the war distance malus", locate::LocateWarDistance},
         {"the truce division", locate::LocateTruce},
         {"the expansion data refresh", locate::LocateExpansionRefresh},
+        {"the queued ships count", locate::LocateQueuedShips},
+        {"the design sections", locate::LocateDesignSections},
         {"the AI's day counters", locate::LocateAiSchedule},
         {"the AI's saved random", locate::LocateSavedRandom},
         {"the build plan's skip", locate::LocatePlanSkip},
@@ -602,6 +740,8 @@ int main(int argc, char** argv) {
     expect("truce operand", rva(ai.truceOperand), 0xc3c762);
     expect("BOXED_IN_MULT", rva(ai.boxedInMult), 0x3115ba0);
     expect("expansion year check", rva(ai.expansionYears), 0xb6f8ee);
+    expect("queued ships owned test", rva(ai.queuedOwnedTest), 0xb831b8);
+    expect("seed-0 sections call", rva(ai.sectionsSeedZeroCall), 0xbb7c4e);
     expect("CAICore::Update", rva(ai.aiUpdate), 0x1afdd20);
     expect("AI core id", ai.coreId, 0x328);
     expect("AI random position", ai.randomPosition, 0x32c);
@@ -645,6 +785,19 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    modlookup::Locations modLookup;
+    if (!modlookup::Locate(img, modLookup, error)) {
+        printf("FAIL modifier lookup: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the modifier definition lookups\n");
+    expect("TryAddDynamicModifier loop", rva(modLookup.loop), 0x36e318);
+    expect("GetTypeFromToken", rva(modLookup.getType), 0x36df40);
+    if (modLookup.stride != 0xb0 || modLookup.token != 0x90 || modLookup.type != 0x94) {
+        printf("FAIL modifier lookup: unexpected layout\n");
+        return 1;
+    }
+
     locate::ModifierDocsLocations docs;
     if (!locate::LocateModifierDocs(img, docs, error)) {
         printf("FAIL modifier documentation: %s\n", error.c_str());
@@ -652,6 +805,132 @@ int main(int argc, char** argv) {
     }
     printf("located the modifier documentation\n");
     expect("LogDefinitions", rva(docs.logDefinitions), 0x36d540);
+
+    locate::LogNewlinesLocations logNewlines;
+    if (!locate::LocateLogNewlines(img, logNewlines, error)) {
+        printf("FAIL logger newlines: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the logger newline loop: +%llX, CString::Replace +%llX\n",
+           static_cast<unsigned long long>(rva(logNewlines.loop)),
+           static_cast<unsigned long long>(rva(logNewlines.stringReplace)));
+    expect("logger newline loop", rva(logNewlines.loop), 0x1b3ff34);
+
+    locate::SaveFormatLocations saveFmt;
+    if (!locate::LocateSaveFormat(img, saveFmt, error)) {
+        printf("FAIL save format: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located save format: sprintf +%llX, snprintf +%llX\n",
+           static_cast<unsigned long long>(rva(saveFmt.sprintfFn)),
+           static_cast<unsigned long long>(rva(saveFmt.snprintfFn)));
+    expect("CRT sprintf", rva(saveFmt.sprintfFn), 0xd38aa0);
+    expect("CRT snprintf", rva(saveFmt.snprintfFn), 0x1b62610);
+
+    locate::SaveWriterLocations saveWriter;
+    if (!locate::LocateSaveWriter(img, saveWriter, error)) {
+        printf("FAIL save writer: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located save writer: WriteData +%llX, WriteToken +%llX, WriteString +%llX\n",
+           static_cast<unsigned long long>(rva(saveWriter.writeData)),
+           static_cast<unsigned long long>(rva(saveWriter.writeToken)),
+           static_cast<unsigned long long>(rva(saveWriter.writeString)));
+    expect("CMemoryFile::WriteData", rva(saveWriter.writeData), 0x1b49f40);
+    expect("CWriter::WriteTokenText", rva(saveWriter.writeToken), 0x16aa50);
+    expect("CWriter::WriteIndent", rva(saveWriter.writeIndent), 0x1bb4510);
+    expect("CWriter::WriteCString", rva(saveWriter.writeCString), 0x1bb57f0);
+    expect("CWriter::WriteString", rva(saveWriter.writeString), 0x1bb3ff0);
+
+    locate::StartupLookupLocations startupLookups;
+    if (!locate::LocateStartupLookups(img, startupLookups, error)) {
+        printf("FAIL startup lookups: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located startup lookups: TryRead +%llX, AddDyn +%llX, FindVar +%llX, GlobVar +%llX, EffRem +%llX\n",
+           static_cast<unsigned long long>(rva(startupLookups.tryReadPatch)),
+           static_cast<unsigned long long>(rva(startupLookups.addDynPatch)),
+           static_cast<unsigned long long>(rva(startupLookups.findVar)),
+           static_cast<unsigned long long>(rva(startupLookups.globVarPatch)),
+           static_cast<unsigned long long>(rva(startupLookups.effectRemPatch)));
+
+    locate::ScriptReaderLocations scriptReader;
+    if (!locate::LocateScriptReader(img, startupLookups.addDynPatch, scriptReader, error)) {
+        printf("FAIL script reader: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located script reader: ProcessArgs +%llX, ReplaceAll +%llX, TraitFind +%llX, StaticMod +%llX\n",
+           static_cast<unsigned long long>(rva(scriptReader.processArgs)),
+           static_cast<unsigned long long>(rva(scriptReader.replaceAll)),
+           scriptReader.traitFind ? static_cast<unsigned long long>(rva(scriptReader.traitFind)) : 0ull,
+           scriptReader.staticModFind ? static_cast<unsigned long long>(rva(scriptReader.staticModFind)) : 0ull);
+    {
+        // The operands read out of the two lookups (one byte late once crashed the game while it
+        // loaded traits): where the trait function's pattern matches, its checks must pass, and the
+        // null instances must be globals in the image.
+        std::string ignored;
+        const bool traitPattern = locate::FindOne(img, "trait find", locate::kStartupTraitFind, ignored) != nullptr;
+        auto inImage = [&](const void* p) {
+            const auto a = reinterpret_cast<const uint8_t*>(p);
+            for (const auto& s : img.data)
+                if (a >= s.begin && a + 8 <= s.end)
+                    return true;
+            return false;
+        };
+        if (traitPattern && !scriptReader.traitFind) {
+            printf("FAIL script reader: the trait lookup matched but its operands don't agree\n");
+            return 1;
+        }
+        if (scriptReader.traitFind) {
+            printf("  trait groups +0x%zx, slot 0x%zx, mask +0x%zx, extra +0x%zx\n", scriptReader.traitGroups,
+                   scriptReader.traitSlotSize, scriptReader.traitGroupsMask, scriptReader.traitGroupsExtra);
+            if (!inImage(scriptReader.nullTrait)) {
+                printf("FAIL script reader: the null trait is not a global in the image\n");
+                return 1;
+            }
+        }
+        if (scriptReader.staticModFind) {
+            printf("  static modifiers +0x%zx, removed +0x%zx\n", scriptReader.staticModObjects,
+                   scriptReader.staticModRemoved);
+            if (!inImage(scriptReader.nullStaticMod)) {
+                printf("FAIL script reader: the null static modifier is not a global in the image\n");
+                return 1;
+            }
+        }
+    }
+
+    locate::DesignUpkeepLocations designUpkeep;
+    if (!locate::LocateDesignUpkeep(img, designUpkeep, error)) {
+        printf("FAIL design upkeep: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located design upkeep: CalcUpkeep +%llX, Global +%llX, PerRes +%llX\n",
+           static_cast<unsigned long long>(rva(designUpkeep.calcUpkeep)),
+           static_cast<unsigned long long>(rva(designUpkeep.applyGlobalMult)),
+           static_cast<unsigned long long>(rva(designUpkeep.applyPerResMult)));
+
+    locate::GuiCacheLocations guiLoc;
+    if (!locate::LocateGuiCaches(img, guiLoc, error)) {
+        printf("FAIL gui caches: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located gui caches: IdlerUpd +%llX, SessionUpd +%llX, Upgrade +%llX, CanMove +%llX, TT +%llX/+%llX\n",
+           static_cast<unsigned long long>(rva(guiLoc.idlerUpdate)),
+           static_cast<unsigned long long>(rva(guiLoc.sessionUpdate)),
+           static_cast<unsigned long long>(rva(guiLoc.canAffordUpgrade)),
+           static_cast<unsigned long long>(rva(guiLoc.calcCanMoveTo)),
+           static_cast<unsigned long long>(rva(guiLoc.ttHandlerSite)),
+           static_cast<unsigned long long>(rva(guiLoc.ttBuildSite)));
+
+    locate::ModifierCascadeLocations modCascade;
+    if (!locate::LocateModifierCascade(img, modCascade, error)) {
+        printf("FAIL modifier cascade: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located modifier cascade: InvChild +%llX, AddInv +%llX, Update +%llX, relay +0x%zx\n",
+           static_cast<unsigned long long>(rva(modCascade.invalidateChildren)),
+           static_cast<unsigned long long>(rva(modCascade.addInvalid)),
+           static_cast<unsigned long long>(rva(modCascade.nodeUpdate)), modCascade.relayNodeOffset);
 
     locate::CrtHeapLocations crt;
     if (!locate::LocateCrtHeap(img, crt, error)) {

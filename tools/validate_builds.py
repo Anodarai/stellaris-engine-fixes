@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -20,15 +21,26 @@ WINDOWS_IMAGE = re.compile(r'stellaris_(\d+)_(steam|gog)\.exe', re.IGNORECASE)
 LINUX_IMAGE = re.compile(r'stellaris_?(\d+)_linux', re.IGNORECASE)
 
 UNIT_TESTS = (
+    'ini_test',
     'logging_test',
     'proxy_test',
     'versioncheck_test',
     'game_imports_test',
     'natsort_test',
+    'patchregistry_test',
+    'hooks_test',
+    'shipmodifier_test',
+    'factionapproval_test',
+    'modifiercurve_test',
+    'stockpiledecay_test',
     'headless_test',
     'hyperlanechoice_test',
     'hyperlanedistances_test',
     'pathcache_test',
+    'saveformat_test',
+    'startup_index_test',
+    'gui_caches_test',
+    'modifiercascade_test',
     'income_test',
     'incomeaccumulator_test',
     'pdxstore_test',
@@ -38,9 +50,12 @@ UNIT_TESTS = (
     'starbasetemplates_panel_test',
     'starbasetemplates_editor_test',
     'starbasetemplates_share_test',
+    'starbasetemplates_reserve_test',
     'starbaseautoupgrade_test',
     'shipyardreinforce_test',
     'shipdesignlibrary_test',
+    'outlinerwars_test',
+    'fleetautomation_test',
     'starbasetemplates_commands_test',
     'starbasetemplates_reader_test',
 )
@@ -75,14 +90,30 @@ IMAGE_TESTS = (
     'fleetstats_test',
     'countrytotals_test',
     'forecast_test',
+    'scriptmath_test',
+    'modifierlookup_test',
     'numeric-install-test/numeric_install_test',
     'starbasetemplates_native_test',
     'shipdesignlibrary_native_test',
+    'outlinerwars_native_test',
+    'fleetautomation_native_test',
     'spawnsystem_native_test',
     'starbase-install-test/starbasetemplates_install_test',
 )
 ORACLES = ('test_numeric_math', 'test_numeric_big', 'test_combat_math')
 BASELINE_TESTS = {'locate_test', 'mpchecksum_test', 'mpstore_test'}
+# Where the start-up test borrows the DLLs each store's exe imports (steam_api64 or Galaxy64,
+# PDXSDK, nakama-sdk). Override with --steam-game / --gog-game.
+STORE_FOLDERS = {
+    'steam': Path(r'C:\Program Files (x86)\Steam\steamapps\common\Stellaris'),
+    'gog': Path(r'C:\Program Files (x86)\GOG Galaxy\Games\Stellaris'),
+}
+# Exit codes for "the exe's imports didn't load": the borrowed DLLs don't fit this exe.
+IMPORT_FAILURES = {
+    0xC0000135: 'a DLL the exe imports is missing',
+    0xC0000139: 'the borrowed DLLs lack an export this exe imports',
+    0xC000007B: 'a borrowed DLL has the wrong format',
+}
 
 
 def discover(version):
@@ -148,9 +179,69 @@ def run(report_dir, group, name, command, timeout=120):
     }
 
 
+def startup(report_dir, group, exe, store_folder):
+    """Runs the exe with the built mod until every hook is in (SEF_AUDIT_EXIT) and reads its log.
+
+    Catches what the pattern tests can't: code that runs in DllMain, and locators that fail
+    because a feature installed earlier changed what they look for. Any ERROR line fails.
+    """
+    log = report_dir / group / 'startup.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    result = {'name': 'startup', 'status': 'FAIL', 'exit_code': None, 'error': None,
+              'log': log.relative_to(report_dir).as_posix()}
+    if store_folder is None or not store_folder.is_dir():
+        result['status'], result['error'] = 'SKIP', f'no game folder to borrow DLLs from ({store_folder})'
+        log.write_text(result['error'] + '\n', encoding='utf-8')
+        return result
+    work = Path(tempfile.mkdtemp(prefix='startup-', dir=report_dir / group))
+    try:
+        try:
+            os.link(exe, work / 'stellaris.exe')
+        except OSError:
+            shutil.copyfile(exe, work / 'stellaris.exe')
+        for dll in store_folder.glob('*.dll'):
+            if dll.name.lower() != 'winmm.dll':
+                shutil.copyfile(dll, work / dll.name)
+        shutil.copyfile(BUILD / 'winmm/winmm.dll', work / 'winmm.dll')
+        shutil.copyfile(BUILD / 'winmm/stellaris-engine-fixes.ini', work / 'stellaris-engine-fixes.ini')
+        env = {k: v for k, v in os.environ.items() if k != 'SEF_AUDIT_WRITES'} | {'SEF_AUDIT_EXIT': '1'}
+        try:
+            code = subprocess.run([work / 'stellaris.exe'], cwd=work, env=env, timeout=180,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode & 0xFFFFFFFF
+        except subprocess.TimeoutExpired:
+            code = None
+        result['exit_code'] = code
+        mod_log = work / 'stellaris-engine-fixes.log'
+        text = mod_log.read_text(encoding='utf-8', errors='replace') if mod_log.is_file() else ''
+        errors = [line for line in text.splitlines() if ' ERROR ' in line]
+        if code in IMPORT_FAILURES:
+            result['status'] = 'SKIP'
+            result['error'] = f'exit 0x{code:08X}: {IMPORT_FAILURES[code]} (from {store_folder})'
+        elif code is None:
+            result['error'] = 'timed out after 180 seconds'
+        elif code != 0:
+            result['error'] = f'exit 0x{code:08X}, after: {text.splitlines()[-1] if text else "(no log)"}'
+        elif 'setup_ms=' not in text:
+            result['error'] = 'exited before every hook was in (no setup_ms line)'
+        elif errors:
+            result['error'] = f'{len(errors)} ERROR line(s): ' + ' | '.join(e.split(' ', 1)[-1] for e in errors)
+        else:
+            result['status'] = 'PASS'
+        log.write_text((result['error'] or 'ok') + '\n\n' + text, encoding='utf-8')
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if result['status'] == 'FAIL':
+        print(f'  FAIL {group}/startup ({result["error"]}). See {log}', flush=True)
+    elif result['status'] == 'SKIP':
+        print(f'  SKIP {group}/startup ({result["error"]})', flush=True)
+    return result
+
+
 def summarize(group, results):
     passed = sum(result['status'] == 'PASS' for result in results)
-    print(f'{group} | {passed}/{len(results)} passed', flush=True)
+    skipped = sum(result['status'] == 'SKIP' for result in results)
+    print(f'{group} | {passed}/{len(results) - skipped} passed' + (f', {skipped} skipped' if skipped else ''),
+          flush=True)
 
 
 def main():
@@ -159,6 +250,11 @@ def main():
     images.add_argument('--version', help='select a version in executables/ (e.g. 4.5.4 or 454)')
     images.add_argument('--exe', action='append', type=Path, help='select a Windows image; repeat for more')
     parser.add_argument('--skip-build', action='store_true', help='use the existing build outputs')
+    parser.add_argument('--steam-game', type=Path, default=STORE_FOLDERS['steam'],
+                        help='Steam game folder; the start-up test borrows its DLLs')
+    parser.add_argument('--gog-game', type=Path, default=STORE_FOLDERS['gog'],
+                        help='GOG game folder; the start-up test borrows its DLLs')
+    parser.add_argument('--skip-startup', action='store_true', help="don't run the exes with the mod")
     args = parser.parse_args()
     if os.name != 'nt':
         parser.error('the DLL and native test suite require Windows')
@@ -230,8 +326,12 @@ def main():
                 if baseline and name in BASELINE_TESTS:
                     command.append('--expect-known')
                 results.append(run(report_dir, group, Path(name).name, command))
+            if not args.skip_startup:
+                match = WINDOWS_IMAGE.fullmatch(path.name)
+                store = match[2].lower() if match else 'steam'
+                results.append(startup(report_dir, group, path, args.gog_game if store == 'gog' else args.steam_game))
             summarize(path.name, results)
-            failed |= any(result['status'] != 'PASS' for result in results)
+            failed |= any(result['status'] == 'FAIL' for result in results)
 
         for path in linux:
             valid = is_linux_x64(path)

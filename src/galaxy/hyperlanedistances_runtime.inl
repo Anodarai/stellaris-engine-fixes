@@ -20,6 +20,7 @@ bool g_distancesVerify = false; // [diagnostics] hyperlane_distances_verify
 using FindPathFn = int64_t*(__fastcall*)(int64_t* result, const uint8_t* from, const uint8_t* to, int64_t* distance,
                                          uint8_t* distances, void* scratch, uint8_t* jumps);
 FindPathFn g_origFindPath = nullptr;
+DistancesFn g_origFastDistances = nullptr;
 
 lanedist::Graph g_distGraph; // the galaxy at the last rebuild
 lanedist::Table g_distTable; // its table, equal to the game's while g_distValid
@@ -186,17 +187,17 @@ void LogFullRebuild(const char* why, double ms, int systems) {
     }
 }
 
-// Called by DistancesHook for every BuildHyperlaneDistances(cache, systems).
+// Hooked as Role::Filter on BuildHyperlaneDistances(cache, systems).
 void RebuildDistances(void* cache, void* systems) {
     if (!g_fastDistances || g_distFaulted.load(std::memory_order_relaxed)) {
-        g_origDistances(cache, systems);
+        g_origFastDistances(cache, systems);
         g_distValid = false;
         return;
     }
     const LONGLONG start = Now();
     lanedist::Graph now;
     if (!ReadDistanceGraph(static_cast<const uint8_t*>(systems), now)) {
-        g_origDistances(cache, systems);
+        g_origFastDistances(cache, systems);
         g_distValid = false;
         LogFullRebuild("the galaxy could not be read", Ms(Now() - start), -1);
         return;
@@ -209,7 +210,7 @@ void RebuildDistances(void* cache, void* systems) {
     const int systemCount = static_cast<int>(now.Size());
 
     if (change == lanedist::Change::Other) {
-        g_origDistances(cache, systems);
+        g_origFastDistances(cache, systems);
         g_distValid = CaptureGameTable(now.Size(), g_distTable);
         if (g_distValid)
             g_distGraph = std::move(now);
@@ -220,7 +221,7 @@ void RebuildDistances(void* cache, void* systems) {
     lanedist::Update(g_distTable, now, added);
     if (g_distancesVerify) {
         const LONGLONG updated = Now();
-        g_origDistances(cache, systems);
+        g_origFastDistances(cache, systems);
         const LONGLONG game = Now();
         lanedist::Table theirs;
         g_distValid = CaptureGameTable(now.Size(), theirs);
@@ -250,7 +251,7 @@ void RebuildDistances(void* cache, void* systems) {
 
     g_distMisses.store(0, std::memory_order_relaxed);
     g_distServe.store(&g_distTable, std::memory_order_release);
-    g_origDistances(cache, systems);
+    g_origFastDistances(cache, systems);
     g_distServe.store(nullptr, std::memory_order_release);
     ++g_distCounts.served;
     g_distGraph = std::move(now);
@@ -263,11 +264,18 @@ void RebuildDistances(void* cache, void* systems) {
     }
 }
 
-// Called by InstallSpawnSystem once its hooks are in.
+void __fastcall FastDistancesHook(void* cache, void* systems) {
+    RebuildDistances(cache, systems);
+}
+
 void InstallFastDistances(HMODULE self, const locate::Image& img) {
     g_distancesVerify = IniOn(self, "diagnostics", "hyperlane_distances_verify", false);
     if (!IniOn(self, "galaxy", "fast_hyperlane_distances", false)) {
         Log(LogLevel::Info, "hyperlane_distances", "off (fast_hyperlane_distances=0)");
+        return;
+    }
+    if (!g_spawnAt.distances) {
+        Log(LogLevel::Error, "hyperlane_distances", "BuildHyperlaneDistances not located; fast_hyperlane_distances is off");
         return;
     }
     std::string error;
@@ -275,15 +283,17 @@ void InstallFastDistances(HMODULE self, const locate::Image& img) {
         Log(LogLevel::Error, "hyperlane_distances", "%s; fast_hyperlane_distances is off", error.c_str());
         return;
     }
-    const JumpHook hooks[] = {
-        {g_distAt.findPath, spawnsystem::kFindPathStolen, reinterpret_cast<void*>(&FindPathHook)},
-    };
-    uint8_t* originals[std::size(hooks)] = {};
-    if (!InstallJumpHooks(hooks, std::size(hooks), originals)) {
-        Log(LogLevel::Error, "hyperlane_distances", "failed to hook the A*; fast_hyperlane_distances is off");
+    const uint32_t gid = g_hooks.BeginGroup("hyperlane_distances");
+    if (!RegisterJumpHook("hyperlane_distances", g_spawnAt.distances, spawnsystem::kDistancesStolen,
+                          reinterpret_cast<void*>(&FastDistancesHook), reinterpret_cast<void**>(&g_origFastDistances),
+                          hooks::Role::Filter, hooks::kFlagNone, 0, gid) ||
+        !RegisterJumpHook("hyperlane_distances", g_distAt.findPath, spawnsystem::kFindPathStolen,
+                          reinterpret_cast<void*>(&FindPathHook), reinterpret_cast<void**>(&g_origFindPath),
+                          hooks::Role::Filter, hooks::kFlagNone, 0, gid)) {
+        g_hooks.AbortGroup(gid);
+        Log(LogLevel::Error, "hyperlane_distances", "failed to hook BuildHyperlaneDistances or A*; fast_hyperlane_distances is off");
         return;
     }
-    g_origFindPath = reinterpret_cast<FindPathFn>(originals[0]);
     g_fastDistances = true;
     Log(LogLevel::Info, "hyperlane_distances",
         "on; A* +%llX answered from the kept table while the galaxy only grows; tables data +0x%zx rows +0x%zx, "

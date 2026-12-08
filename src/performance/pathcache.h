@@ -1,26 +1,33 @@
-// Answers "this path doesn't exist" from directory listings, without asking the file system.
+// Answers file/folder existence and regular-file attributes from directory listings, without
+// asking the file system.
 //
 // The game's virtual file system looks a file up in each mounted folder in turn, so a load makes
 // over a million opens and stats that fail, nearly all because the folder doesn't exist in that
 // mod (re/load_time.md). A query walks the path's folders from a known root and checks each name
-// in its parent's listing, which is read once.
+// in its parent's listing, which is read once via FindFirstFileExW.
 //
-// Only "missing" is ever answered from here: anything else goes to the real API, so a name wrongly
-// thought to exist costs nothing but the call. Paths in any unusual form aren't answered at all.
+// Missing files/folders return MissingFile/MissingPath (ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND).
+// Existing regular files return Present with the WIN32_FILE_ATTRIBUTE_DATA from the listing, so
+// GetFileAttributesExW can be answered directly too; directories and reparse points return Unknown
+// because NTFS lags folder timestamps in parent listings and links must be resolved by Windows.
+// Non-ASCII names are answered on hits and passed to Windows on misses (for NTFS case folding).
+// Paths in any unusual form (".", "..", 8.3 names, streams, wildcards, trailing dot/space) return
+// Unknown.
 #pragma once
 #include <windows.h>
 
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace pathcache {
 
 enum class Answer {
     Unknown,     // ask the file system
+    Present,     // regular file found in listing; WIN32_FILE_ATTRIBUTE_DATA filled
     MissingFile, // the folder exists, the name isn't in it: ERROR_FILE_NOT_FOUND
     MissingPath, // a folder on the way doesn't exist: ERROR_PATH_NOT_FOUND
 };
@@ -28,7 +35,7 @@ enum class Answer {
 class Cache {
   public:
     // Paths below a root are answered. The root itself is listed, and may be written to through
-    // Invalidate; its contents must not change behind the cache's back.
+    // Invalidate / DropIfUnderRoot; its contents must not change behind the cache's back.
     void AddRoot(const wchar_t* path) {
         wchar_t norm[kMaxPath];
         size_t n = Normalize(path, norm);
@@ -42,7 +49,7 @@ class Cache {
     // ("\\workshop\\content\\281990\\"). In the normalized form: lower case, backslashes.
     void AddRootMarker(const wchar_t* marker) { markers_.emplace_back(marker); }
 
-    Answer Query(const wchar_t* path) {
+    Answer Query(const wchar_t* path, WIN32_FILE_ATTRIBUTE_DATA* outData = nullptr) {
         wchar_t norm[kMaxPath];
         size_t n = Normalize(path, norm);
         if (n == 0 || norm[n - 1] == L'\\')
@@ -52,15 +59,31 @@ class Cache {
             return Answer::Unknown;
         for (;;) {
             size_t end = at;
-            while (end < n && norm[end] != L'\\')
+            bool plain = true;
+            while (end < n && norm[end] != L'\\') {
+                if (norm[end] >= 0x80)
+                    plain = false;
                 ++end;
-            uint64_t name = Hash(norm + at, end - at);
-            int state = Contains(norm, at, name);
+            }
+            WIN32_FILE_ATTRIBUTE_DATA attr{};
+            int state = Contains(norm, at, std::wstring_view(norm + at, end - at), &attr);
             if (state < 0)
                 return Answer::Unknown; // the parent can't be listed
-            if (state == 0)
+            if (state == 0) {
+                if (!plain)
+                    return Answer::Unknown; // non-ASCII miss: let Windows handle case folding
                 return end == n ? Answer::MissingFile : Answer::MissingPath;
-            if (end == n)
+            }
+            if (end == n) {
+                // Directories (NTFS lags parent-listing timestamps) and reparse points go to Windows.
+                if (attr.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+                    return Answer::Unknown;
+                if (outData)
+                    *outData = attr;
+                return Answer::Present;
+            }
+            // Intermediate component is a regular file, not a directory: let Windows return its error.
+            if ((attr.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0)
                 return Answer::Unknown;
             at = end + 1;
         }
@@ -81,7 +104,24 @@ class Cache {
         auto it = dirs_.find(key);
         if (it != dirs_.end()) {
             it->second.dropped = true;
-            it->second.names.clear();
+            it->second.entries.clear();
+            ++generation_;
+        }
+        ReleaseSRWLockExclusive(&lock_);
+    }
+
+    // A directory was created, removed, or renamed: if the path may be under any cached root,
+    // drop all cached listings so no renamed/removed subtree remains stale.
+    void DropIfUnderRoot(const wchar_t* path) {
+        if (!path)
+            return;
+        wchar_t norm[kMaxPath];
+        size_t n = NormalizeLoose(path, norm);
+        if (n == 0 || RootEnd(norm, n) == 0)
+            return;
+        AcquireSRWLockExclusive(&lock_);
+        if (!dirs_.empty()) {
+            dirs_.clear();
             ++generation_;
         }
         ReleaseSRWLockExclusive(&lock_);
@@ -92,11 +132,16 @@ class Cache {
   private:
     static constexpr size_t kMaxPath = 768;
 
+    struct Entry {
+        std::wstring name;
+        WIN32_FILE_ATTRIBUTE_DATA attr;
+    };
+
     struct Dir {
         std::wstring path; // normalized, with its last backslash
         bool listed = false;
         bool dropped = false; // invalidated: list again
-        std::unordered_set<uint64_t> names;
+        std::unordered_map<uint64_t, Entry> entries;
     };
 
     static uint64_t Hash(const wchar_t* s, size_t n) {
@@ -106,9 +151,10 @@ class Cache {
         return h;
     }
 
-    // Lower-cases and fixes separators. 0 for anything but a plain ASCII "x:\a\b" path, in which
-    // Windows' own parsing could give a different file from the walk's: "." and "..", names ending
-    // in a dot or a space, 8.3 names, streams, wildcards, and names NTFS might fold differently.
+    // Lower-cases ASCII letters and fixes separators. 0 for anything but a plain "x:\a\b" path,
+    // in which Windows' own parsing could give a different file from the walk's: "." and "..",
+    // names ending in a dot or a space, 8.3 names, streams, and wildcards. Non-ASCII characters
+    // are kept as-is (answered on hits, delegated to Windows on misses).
     static size_t Normalize(const wchar_t* path, wchar_t* out) {
         size_t n = 0;
         if (!((path[0] >= L'a' && path[0] <= L'z') || (path[0] >= L'A' && path[0] <= L'Z')))
@@ -121,7 +167,7 @@ class Cache {
         size_t start = n;
         for (const wchar_t* p = path + 3; *p; ++p) {
             wchar_t c = *p;
-            if (c >= 0x80 || c < 0x20)
+            if (c < 0x20)
                 return 0;
             if (c == L'/')
                 c = L'\\';
@@ -150,6 +196,21 @@ class Cache {
         return n;
     }
 
+    // Loose normalization for DropIfUnderRoot: lower-cases ASCII and normalizes slashes.
+    static size_t NormalizeLoose(const wchar_t* path, wchar_t* out) {
+        size_t n = 0;
+        for (const wchar_t* p = path; *p && n + 1 < kMaxPath; ++p) {
+            wchar_t c = *p;
+            if (c == L'/')
+                c = L'\\';
+            else if (c >= L'A' && c <= L'Z')
+                c |= 0x20;
+            out[n++] = c;
+        }
+        out[n] = 0;
+        return n;
+    }
+
     size_t RootEnd(const wchar_t* norm, size_t n) const {
         for (const std::wstring& r : roots_) {
             if (r.size() <= n && wmemcmp(norm, r.data(), r.size()) == 0)
@@ -163,14 +224,29 @@ class Cache {
         return 0;
     }
 
-    // Whether the name (hash) is in the folder norm[0, dirLen), which ends in a backslash:
-    // 1 yes, 0 no, -1 the folder can't be listed.
-    int Contains(const wchar_t* norm, size_t dirLen, uint64_t name) {
+    // Whether `name` is in the folder norm[0, dirLen), which ends in a backslash:
+    // 1 yes (and fills *outAttr), 0 no, -1 the folder can't be listed or hash collision.
+    static int LookupEntry(const Dir& d, uint64_t nameHash, std::wstring_view name, WIN32_FILE_ATTRIBUTE_DATA* outAttr) {
+        if (!d.listed)
+            return -1;
+        auto entry = d.entries.find(nameHash);
+        if (entry == d.entries.end())
+            return 0;
+        if (entry->second.name.size() != name.size() ||
+            wmemcmp(entry->second.name.data(), name.data(), name.size()) != 0)
+            return -1; // hash collision: ask Windows
+        if (outAttr)
+            *outAttr = entry->second.attr;
+        return 1;
+    }
+
+    int Contains(const wchar_t* norm, size_t dirLen, std::wstring_view name, WIN32_FILE_ATTRIBUTE_DATA* outAttr) {
         uint64_t key = Hash(norm, dirLen);
+        uint64_t nameHash = Hash(name.data(), name.size());
         AcquireSRWLockShared(&lock_);
         auto it = dirs_.find(key);
         if (it != dirs_.end() && !it->second.dropped && SamePath(it->second, norm, dirLen)) {
-            int r = !it->second.listed ? -1 : it->second.names.count(name) != 0;
+            int r = LookupEntry(it->second, nameHash, name, outAttr);
             ReleaseSRWLockShared(&lock_);
             return r;
         }
@@ -183,15 +259,13 @@ class Cache {
         Dir fresh;
         fresh.path.assign(norm, dirLen);
         fresh.listed = List(fresh);
-        int r = !fresh.listed ? -1 : fresh.names.count(name) != 0;
+        int r = LookupEntry(fresh, nameHash, name, outAttr);
 
         AcquireSRWLockExclusive(&lock_);
         ++listings_;
-        // A listing that raced an invalidation may be out of date: use it for nothing but this
-        // query's "exists" (r == 1), and don't keep it.
+        // A listing that raced an invalidation may be out of date: don't trust its answer or keep it.
         if (generation != generation_) {
-            if (r == 0)
-                r = -1;
+            r = -1;
         } else {
             dirs_[key] = std::move(fresh);
         }
@@ -211,13 +285,23 @@ class Cache {
         if (h == INVALID_HANDLE_VALUE)
             return false;
         do {
-            wchar_t name[MAX_PATH];
-            size_t n = 0;
-            for (; fd.cFileName[n] && n < MAX_PATH - 1; ++n) {
-                wchar_t c = fd.cFileName[n];
-                name[n] = c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c | 0x20) : c;
+            const wchar_t* s = fd.cFileName;
+            if (s[0] == L'.' && (!s[1] || (s[1] == L'.' && !s[2])))
+                continue;
+            std::wstring key(s);
+            for (wchar_t& c : key) {
+                if (c >= L'A' && c <= L'Z')
+                    c |= 0x20;
             }
-            dir.names.insert(Hash(name, n));
+            WIN32_FILE_ATTRIBUTE_DATA attr{};
+            attr.dwFileAttributes = fd.dwFileAttributes;
+            attr.ftCreationTime = fd.ftCreationTime;
+            attr.ftLastAccessTime = fd.ftLastAccessTime;
+            attr.ftLastWriteTime = fd.ftLastWriteTime;
+            attr.nFileSizeHigh = fd.nFileSizeHigh;
+            attr.nFileSizeLow = fd.nFileSizeLow;
+            uint64_t keyHash = Hash(key.data(), key.size());
+            dir.entries.emplace(keyHash, Entry{std::move(key), attr});
         } while (FindNextFileW(h, &fd));
         bool complete = GetLastError() == ERROR_NO_MORE_FILES;
         FindClose(h);

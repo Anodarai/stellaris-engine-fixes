@@ -11,10 +11,30 @@ StartSaveFn g_origStartSave = nullptr;
 GameStateLoadFn g_origLoad = nullptr;
 NewGameFn g_origNewGame = nullptr;
 
+bool SaveHubReady() {
+    return g_saveHubStaged || (g_origLoad != nullptr && g_origStartSave != nullptr);
+}
+
+void StoreSaveStartedCb(void* manager, void*) {
+    StoreSaveStarted(manager);
+}
+
+void StoreLoadingCb(const char* path, void*) {
+    StoreLoading(path);
+}
+
+void StoreNewGameCb(uint8_t*, void*) {
+    StoreNewGame();
+}
+
+void StoreFrameCb(uint8_t*, void*) {
+    StoreFrame();
+}
+
 uint32_t __fastcall StartSaveHook(void* manager, const game::String* path, bool a, bool b, bool c) {
     uint32_t result = g_origStartSave(manager, path, a, b, c);
     if (result == 0)
-        StoreSaveStarted(manager); // 0: the save has started
+        g_hubs.DispatchSaveStarted(manager); // 0: the save has started
     return result;
 }
 
@@ -22,40 +42,39 @@ void __fastcall LoadHook(void* state, void* file, const game::String* path) {
     char text[1024];
     bool read = CopySavePath(path, text, sizeof(text));
     if (read)
-        StoreLoading(text); // before the load, which may already run script
+        g_hubs.DispatchLoadSave(text); // before the load, which may already run script
     g_origLoad(state, file, path);
 }
 
 void __fastcall NewGameHook(void* state) {
-    StoreNewGame(); // before on_game_start runs
+    g_hubs.DispatchNewGame(static_cast<uint8_t*>(state)); // before on_game_start runs
     g_origNewGame(state);
 }
 
-// Hook saves, loads and new games for the save store.
+// Hook saves, loads and new games for the save lifecycle hub.
 bool InstallSaves(const locate::Image& img) {
     std::string error;
     if (!locate::LocateSaves(img, g_saves, error)) {
         Log(LogLevel::Error, "save_hooks", "%s; save storage is off", error.c_str());
         return false;
     }
-    // Install save tracking after the load and new-game hooks.
-    auto newGame =
-        InstallJumpHook(g_saves.newGame, g_saves.newGameStolen, reinterpret_cast<void*>(&NewGameHook));
-    auto load =
-        newGame ? InstallJumpHook(g_saves.load, locate::kGameStateLoadStolenBytes, reinterpret_cast<void*>(&LoadHook))
-                : nullptr;
-    if (load)
-        g_origLoad = reinterpret_cast<GameStateLoadFn>(load);
-    if (newGame)
-        g_origNewGame = reinterpret_cast<NewGameFn>(newGame);
-    auto save = load ? InstallJumpHook(g_saves.startSave, locate::kStartSaveToPathStolenBytes,
-                                       reinterpret_cast<void*>(&StartSaveHook))
-                     : nullptr;
-    if (!save) {
+    const uint32_t gid = g_hooks.BeginGroup("save_hooks");
+    if (!RegisterJumpHook("save_hooks", g_saves.newGame, g_saves.newGameStolen, reinterpret_cast<void*>(&NewGameHook),
+                          reinterpret_cast<void**>(&g_origNewGame), hooks::Role::Around, hooks::kFlagNone, 0, gid) ||
+        !RegisterJumpHook("save_hooks", g_saves.load, locate::kGameStateLoadStolenBytes,
+                          reinterpret_cast<void*>(&LoadHook), reinterpret_cast<void**>(&g_origLoad),
+                          hooks::Role::Around, hooks::kFlagNone, 0, gid) ||
+        !RegisterJumpHook("save_hooks", g_saves.startSave, locate::kStartSaveToPathStolenBytes,
+                          reinterpret_cast<void*>(&StartSaveHook), reinterpret_cast<void**>(&g_origStartSave),
+                          hooks::Role::Around, hooks::kFlagNone, 0, gid)) {
+        g_hooks.AbortGroup(gid);
         Log(LogLevel::Error, "save_hooks", "failed to hook saving and loading; save storage is off");
         return false;
     }
-    g_origStartSave = reinterpret_cast<StartSaveFn>(save);
+    g_saveHubStaged = true;
+    g_hubs.SubscribeSaveStarted("script_storage", &StoreSaveStartedCb);
+    g_hubs.SubscribeLoadSave("script_storage", &StoreLoadingCb);
+    g_hubs.SubscribeNewGame("script_storage", &StoreNewGameCb);
     Log(LogLevel::Debug, "save_hooks", "hooks: StartSaveToPath +%llX, CGameState::Load +%llX, OnNewGameStarted +%llX",
         Rva(g_saves.startSave), Rva(g_saves.load), Rva(g_saves.newGame));
     return true;
@@ -146,8 +165,8 @@ bool InstallStoreSaveWrite(const locate::Image& img) {
 }
 
 // [script_storage] multiplayer=1: the host's stores go to every player (mpstore.h).
-void InstallMpStore(const std::string& ini, const locate::Image& img) {
-    if (ini.empty() || GetPrivateProfileIntA("script_storage", "multiplayer", 0, ini.c_str()) == 0) {
+void InstallMpStore(HMODULE self, const locate::Image& img) {
+    if (!IniOn(self, "script_storage", "multiplayer", false)) {
         Log(LogLevel::Info, "script_storage", "off in multiplayer (multiplayer=0)");
         return;
     }
@@ -197,11 +216,8 @@ void InstallMpStore(const std::string& ini, const locate::Image& img) {
 }
 
 void InstallScriptStorage(HMODULE self, const locate::Image& img) {
-    std::string ini = IniPath(self);
-    if (!ini.empty() && GetPrivateProfileIntA("script_storage", "enabled", 1, ini.c_str()) == 0) {
-        Log(LogLevel::Info, "script_storage", "off (enabled=0)");
+    if (!IniOnLogged(self, "script_storage", "enabled", true, "script_storage"))
         return;
-    }
     std::string error;
     locate::LexerLocations lexer;
     if (!locate::LocateVariables(img, g_vars, error) || !locate::LocateLexer(img, lexer, error) ||
@@ -241,13 +257,15 @@ void InstallScriptStorage(HMODULE self, const locate::Image& img) {
         Log(LogLevel::Warn, "script_storage", "save persistence is off; save hooks could not be installed");
     }
     uint8_t* readExecute = nullptr;
-    if (!g_bench.gameState || !g_origCheckTick) {
+    if (!g_bench.gameState || !FrameHubReady()) {
         Log(LogLevel::Warn, "script_storage", "no tick hook; run is off");
     } else if (!locate::LocateEffectCommand(img, g_bench.gameState, &g_storeEffectCommand, &readExecute, error)) {
         g_storeEffectCommand = nullptr;
         Log(LogLevel::Warn, "script_storage", "%s; run is off", error.c_str());
     }
     g_storeOn = true;
+    if (FrameHubReady())
+        g_hubs.SubscribeFrame("script_storage", &StoreFrameCb);
     if (g_vars.interned)
         Log(LogLevel::Info, "script_storage",
             "variables by interned id: create +%llX, find +%llX, has +%llX, value +%llX", Rva(g_vars.createFlag),
@@ -256,5 +274,5 @@ void InstallScriptStorage(HMODULE self, const locate::Image& img) {
         "on; log = \"@sef:...\"; variables: access +%llX, get +%llX, set +%llX, map +0x%zx (value +0x%zx); "
         "log text call +%llX; multiplayer flag +0x%zx; data in sefdata\\",
         Rva(g_vars.access), Rva(g_vars.get), Rva(g_vars.set), g_vars.map, g_vars.entryValue, Rva(call), g_mp.flag);
-    InstallMpStore(ini, img);
+    InstallMpStore(self, img);
 }

@@ -60,8 +60,9 @@ inline bool Add(numericpatch::Context& c, const void* opaque) {
     *source = uint64_t(old);
     return true;
 }
-inline bool Locate(const locate::Image& image, Locations& l, incomeaccumulator::Pass& pass, bool borealis,
-                   std::string& error) {
+inline bool Locate(const locate::Image& image, Locations& l, incomeaccumulator::Pass& pass,
+                   const incomeatomic::Locations& tables, std::string& error) {
+    const bool borealis = tables.borealis;
     auto rootSpecs = borealis ? atomicpatterns::roots460 : atomicpatterns::roots;
     auto siteSpecs = borealis ? atomicpatterns::sites460 : atomicpatterns::sites;
     size_t rootCount = borealis ? std::size(atomicpatterns::roots460) : std::size(atomicpatterns::roots);
@@ -99,9 +100,12 @@ inline bool Locate(const locate::Image& image, Locations& l, incomeaccumulator::
     std::set<uint8_t*> distinct;
     for (size_t i = 0; i < count; ++i) {
         const auto& site = siteSpecs[i];
-        auto hits = site.root < 0 ? locate::FindInCode(image, site.pattern, 2)
+        const bool changedOperand = tables.countryReset && site.resetPattern;
+        const auto* pattern = changedOperand ? site.resetPattern : site.pattern;
+        const int operation = changedOperand ? site.resetOperation : site.operation;
+        auto hits = site.root < 0 ? locate::FindInCode(image, pattern, 2)
                                   : locate::FindAll(roots[size_t(site.root)], roots[size_t(site.root)] + site.extent,
-                                                    locate::Parse(site.pattern), 2);
+                                                    locate::Parse(pattern), 2);
         if (hits.size() != 1) {
             error = "economic atomic site was not unique";
             return false;
@@ -113,11 +117,11 @@ inline bool Locate(const locate::Image& image, Locations& l, incomeaccumulator::
         }
         const char* instructions[] = {"F0 49 0F C1 08", "F0 48 0F C1 02", "F0 4C 0F C1 04 C8", "F0 48 0F C1 1C C8",
                                       "F0 48 0F C1 3C C8"};
-        if (!locate::MatchAt(at, locate::Parse(instructions[site.operation]))) {
+        if (!locate::MatchAt(at, locate::Parse(instructions[operation]))) {
             error = "economic atomic operand mismatch";
             return false;
         }
-        l.operands[i] = {&pass, site.operation};
+        l.operands[i] = {&pass, operation};
         auto& b = l.blocks[i];
         b.at = at;
         b.stolen = b.span = site.bytes;

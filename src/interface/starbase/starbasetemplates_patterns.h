@@ -191,4 +191,34 @@ inline constexpr char kComponentTypeRead[] =
     "00 00 89 9E ?? ?? 00 00 E9 ?? ?? ?? ?? 81 E9 ?? ?? 00 00 74 25 83 F9 01 74 10 BB 05 00 00 00 89 "
     "9E ?? ?? 00 00 E9 ?? ?? ?? ?? BB 03 00 00 00 89 9E ?? ?? 00 00 E9 ?? ?? ?? ?? BB 02 00 00 00 89 "
     "9E ?? ?? 00 00";
+
+// Minimum stockpile reserve: CAddBuildableToQueueCommand::IsValid(CString*) (vtable slot 8) builds
+// a stack CResourceTable and calls IsValid(CResourceTable&, CString*), which computes the exact
+// order cost into the table before checking affordability and CanAddItem.
+// Operands in slot 8: resources DB at +0x19, resource count offset at +0x20 (0x14 in 4.5, 0x64 in 4.6),
+// stack allocator vtable at +0x77, IsValid(CResourceTable&, CString*) call target at +0xA3.
+inline constexpr char kCommandIsValidStart[] =
+    "40 55 48 83 EC 60 48 8D 6C 24 20 48 89 5D 50 48 89 7D 58 48 8B DA 48 8B 05 ?? ?? ?? ?? 4C 63 48";
+inline constexpr char kCommandIsValidAlloc[] = "48 8D 05 ?? ?? ?? ?? 48 89 45 20 48 89 55 28 44 89 4D 30";
+inline constexpr size_t kCommandIsValidAllocAt = 0x7C;
+inline constexpr char kCommandIsValidTail[] =
+    "89 55 08 44 89 4D 10 44 89 4D 14 4C 8B C3 48 8D 55 00 E8 ?? ?? ?? ?? 90 48 8B 5D 50";
+inline constexpr size_t kCommandIsValidTailAt = 0x90;
+
+// Country stockpiles and storage caps (verified across all Windows builds 4.5.2-4.6.1, Steam & GOG).
+inline constexpr char kReserveSetResourceTail[] =
+    "48 63 56 ?? 48 8B 45 00 48 8B 08 48 89 1C D1 48 8D 55 00 48 8B CF E8 ?? ?? ?? ?? "
+    "48 8B 07 45 33 C0 48 8D 55 00 48 8B CF FF 90";
+inline constexpr size_t kReserveSetResourceTailAt = 0xAF;
+inline constexpr char kReserveSetResourceStart[] =
+    "40 55 48 83 EC 60 48 8D 6C 24 20 48 89 5D 50 48 89 75 58 48 89 7D 60 49 8B D8 48 8B F2 48 8B F9 "
+    "48 8B 05 ?? ?? ?? ?? 4C 63 48";
+inline constexpr char kReserveCapTableStart[] =
+    "41 54 41 56 41 57 48 83 EC 30 48 8B 02 4C 8B ?? 4C 8B ?? 10 4C 63 ?? 0C 4D 85 ?? 0F 8E ?? ?? ?? ?? "
+    "48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 28 33 F6 48 89 7C 24 20 66 0F 1F 84 00 00 00 00 00 "
+    "48 8B 05 ?? ?? ?? ?? 33 DB 49 8B ?? 48 8B 48";
+inline constexpr char kReserveCountryGetResource[] =
+    "48 8B F9 49 8B F0 48 8B 89 ?? ?? ?? ?? 48 8B DA 48 8B 01 FF 90 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? "
+    "84 C0 74 07 48 8B 8F ?? ?? ?? ?? 4C 8B C6 48 8B D3 E8 ?? ?? ?? ??";
+inline constexpr char kReserveModuleGetResourceStart[] = "40 55 48 83 EC 60 48 8D 6C 24 20";
 }

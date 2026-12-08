@@ -126,7 +126,7 @@ countrytotals::Locations g_countryTotals;
 
 void InstallCountryTotals(HMODULE self, const locate::Image& img) {
     bool fleet = NumericFix(self, "fleet_power_arithmetic");
-    if (fleet && !g_originalHealthPower) {
+    if (fleet && !FleetPowerReady()) {
         Log(LogLevel::Error, "country_totals", "fleet totals off: fleet-power arithmetic did not install");
         fleet = false;
     }

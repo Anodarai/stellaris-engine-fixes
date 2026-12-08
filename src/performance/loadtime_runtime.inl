@@ -102,6 +102,110 @@ void LogLexerStats() {
 }
 #endif
 
+// ---- Logger linear newlines (fast_log_newlines) ----
+//
+// CLogger::FormatLine turns every '\n' in a log message into "\r\n" with one std::string::replace
+// each, which is quadratic in length (e.g. CModifier::LogDefinitions' 4 MB modifiers.log).
+// Replacing the loop with a single backward pass keeps the exact same log bytes in linear time.
+
+using LogStringReplaceFn = void*(__fastcall*)(game::String * s, size_t pos, size_t count, const char* ptr, size_t len);
+LogStringReplaceFn g_logStringReplace = nullptr;
+bool g_logNewlinesOn = false;
+devstats::Counter g_logNewlineMsgs{0}, g_logNewlineCount{0};
+
+void __fastcall LinearNewlines(game::String* s) {
+    if (!s || !g_logStringReplace)
+        return;
+    const size_t n = s->size;
+    size_t k = 0;
+    const char* p = s->data();
+    const char* end = p + n;
+    while ((p = static_cast<const char*>(memchr(p, '\n', static_cast<size_t>(end - p)))) != nullptr) {
+        ++k;
+        ++p;
+    }
+    if (k != 0) {
+        std::vector<char> filler(k, '\r');
+        g_logStringReplace(s, n, 0, filler.data(), k);
+        if (s->size == n + k) {
+            char* d = s->cap > 0xF ? s->ptr : s->buf;
+            size_t i = n;
+            size_t j = n + k;
+            while (i != j) {
+                const char c = d[--i];
+                d[--j] = c;
+                if (c == '\n')
+                    d[--j] = '\r';
+            }
+        }
+    }
+    g_logNewlineMsgs.fetch_add(1, std::memory_order_relaxed);
+    g_logNewlineCount.fetch_add(k, std::memory_order_relaxed);
+}
+
+void InstallLogNewlines(HMODULE self, const locate::Image& img) {
+    if (!IniOn(self, "speed", "fast_log_newlines", true)) {
+        Log(LogLevel::Info, "log_newlines", "off (fast_log_newlines=0)");
+        return;
+    }
+    locate::LogNewlinesLocations loc;
+    std::string error;
+    if (!locate::LocateLogNewlines(img, loc, error)) {
+        Log(LogLevel::Error, "log_newlines", "%s; off", error.c_str());
+        return;
+    }
+    uint8_t* stub = AllocNear(loc.loop, 64);
+    if (!stub) {
+        Log(LogLevel::Error, "log_newlines", "failed to allocate near stub; off");
+        return;
+    }
+    g_logStringReplace = reinterpret_cast<LogStringReplaceFn>(loc.stringReplace);
+    uint8_t* w = stub;
+    // lea rcx, [rsp + disp]
+    w[0] = 0x48;
+    w[1] = 0x8D;
+    w[2] = 0x4C;
+    w[3] = 0x24;
+    w[4] = loc.stringDisp;
+    w += 5;
+    // mov rax, &LinearNewlines; call rax
+    w[0] = 0x48;
+    w[1] = 0xB8;
+    uintptr_t fnAddr = reinterpret_cast<uintptr_t>(&LinearNewlines);
+    memcpy(w + 2, &fnAddr, 8);
+    w[10] = 0xFF;
+    w[11] = 0xD0;
+    w += 12;
+    // jmp qword ptr [rip+0]; dq exit
+    w[0] = 0xFF;
+    w[1] = 0x25;
+    memset(w + 2, 0, 4);
+    uintptr_t exitAddr = reinterpret_cast<uintptr_t>(loc.exit);
+    memcpy(w + 6, &exitAddr, 8);
+
+    // Patch the first 5 bytes of the loop (mov rbx, rdi; mov r13d, 1) with a rel32 jmp to stub.
+    uint8_t patch[5];
+    patch[0] = 0xE9;
+    int32_t rel = static_cast<int32_t>(stub - (loc.loop + 5));
+    memcpy(patch + 1, &rel, 4);
+    if (!WriteCode(loc.loop, patch, sizeof(patch))) {
+        Log(LogLevel::Error, "log_newlines", "failed to patch newline loop; off");
+        return;
+    }
+    g_logNewlinesOn = true;
+    Log(LogLevel::Info, "log_newlines", "hook installed at +%llX (CString::Replace +%llX)", Rva(loc.loop),
+        Rva(loc.stringReplace));
+}
+
+#ifdef SEF_DEV_STATS
+void LogLogNewlinesStats() {
+    if (!g_logNewlinesOn)
+        return;
+    Log(LogLevel::Stats, "log_newlines", "messages=%llu newlines=%llu", g_logNewlineMsgs.load(),
+        g_logNewlineCount.load());
+}
+#endif
+
 // ---- Modifier documentation ----
 //
 // CModifier::LogDefinitions builds the text of logs/script_documentation/modifiers.log, one very
@@ -254,6 +358,123 @@ void LogDeferredStats() {
 }
 #endif
 
+// ---- Modifier definitions ----
+//
+// TryAddDynamicModifier and GetTypeFromToken search the modifier definition table front to back for
+// a token, and each new dynamic modifier is a miss that reads all of it (modifierlookup.h): 0.6 s of
+// a vanilla 4.6.1 start, 2.2 s with large mods. The loop in TryAddDynamicModifier jumps to a stub
+// that asks the index; GetTypeFromToken is replaced. Both answer the first match, as the game does.
+//
+// [speed] fast_modifier_lookup=0 turns this off; fast_modifier_lookup_verify=1 also searches the
+// table as the game does, uses that answer, and logs any difference.
+
+modlookup::Locations g_modLookup;
+modlookup::TokenIndex* g_modIndex = nullptr; // never freed: the game may look up until it exits
+SRWLOCK g_modLock = SRWLOCK_INIT;
+bool g_modVerify = false;
+bool g_modInstalled = false;
+devstats::Counter g_modCalls{0}, g_modHits{0};
+std::atomic<uint64_t> g_modMismatches{0};
+
+int64_t ModifierFind(int32_t token, int64_t count) {
+    const uint8_t* data = *reinterpret_cast<uint8_t* const*>(g_modLookup.data);
+    auto tokenAt = [data](int64_t i) {
+        return *reinterpret_cast<const int32_t*>(data + i * g_modLookup.stride + g_modLookup.token);
+    };
+    AcquireSRWLockExclusive(&g_modLock);
+    int64_t i = g_modIndex->Find(token, count, tokenAt);
+    ReleaseSRWLockExclusive(&g_modLock);
+    g_modCalls.fetch_add(1, std::memory_order_relaxed);
+    if (i >= 0)
+        g_modHits.fetch_add(1, std::memory_order_relaxed);
+    if (g_modVerify) {
+        int64_t game = modlookup::TokenIndex::Linear(token, count, tokenAt);
+        if (game != i) {
+            if (g_modMismatches.fetch_add(1, std::memory_order_relaxed) < 20)
+                Log(LogLevel::Error, "modifier_lookup", "MISMATCH: token %d of %lld definitions: index %lld, game %lld",
+                    token, static_cast<long long>(count), static_cast<long long>(i), static_cast<long long>(game));
+            return game;
+        }
+    }
+    return i;
+}
+
+// Called from the stub (modifierlookup.h): token in ecx, count in rdx.
+int64_t __fastcall DefinitionLoopFind(int32_t token, int64_t count) {
+    return ModifierFind(token, count);
+}
+
+int32_t __fastcall GetTypeFromTokenHook(int32_t token) {
+    const int64_t count = *reinterpret_cast<const int32_t*>(g_modLookup.count);
+    const int64_t i = ModifierFind(token, count);
+    if (i < 0)
+        return modlookup::kNoType;
+    const uint8_t* data = *reinterpret_cast<uint8_t* const*>(g_modLookup.data);
+    return *reinterpret_cast<const int32_t*>(data + i * g_modLookup.stride + g_modLookup.type);
+}
+
+void InstallModifierLookup(HMODULE self, const locate::Image& img) {
+    if (!IniOn(self, "speed", "fast_modifier_lookup", true)) {
+        Log(LogLevel::Info, "modifier_lookup", "off (fast_modifier_lookup=0)");
+        return;
+    }
+    g_modVerify = IniOn(self, "speed", "fast_modifier_lookup_verify", false);
+    std::string error;
+    if (!modlookup::Locate(img, g_modLookup, error)) {
+        Log(LogLevel::Error, "modifier_lookup", "%s; off", error.c_str());
+        return;
+    }
+    Log(LogLevel::Debug, "modifier_lookup",
+        "TryAddDynamicModifier loop +%llX, GetTypeFromToken +%llX; table +%llX/+%llX, 0x%zx bytes, token +0x%zx, "
+        "type +0x%zx",
+        Rva(g_modLookup.loop), Rva(g_modLookup.getType), Rva(g_modLookup.data), Rva(g_modLookup.count),
+        g_modLookup.stride, g_modLookup.token, g_modLookup.type);
+    g_modIndex = new modlookup::TokenIndex();
+    std::vector<uint8_t> code = modlookup::BuildLoopStub(
+        reinterpret_cast<const void*>(&DefinitionLoopFind), g_modLookup.data, static_cast<uint32_t>(g_modLookup.stride),
+        g_modLookup.found, g_modLookup.notFound);
+    uint8_t* stub = AllocNear(g_modLookup.loop, code.size());
+    if (!stub) {
+        Log(LogLevel::Error, "modifier_lookup", "no memory for the stub; off");
+        return;
+    }
+    memcpy(stub, code.data(), code.size());
+    auto jumpTo = [](const void* to) {
+        std::array<uint8_t, 14> j = {0xFF, 0x25, 0, 0, 0, 0};
+        const auto v = reinterpret_cast<uint64_t>(to);
+        memcpy(j.data() + 6, &v, sizeof(v));
+        return j;
+    };
+    // GetTypeFromToken first: the loop alone would still be consistent with the game's searches.
+    auto toHook = jumpTo(reinterpret_cast<const void*>(&GetTypeFromTokenHook));
+    if (!WriteCode(g_modLookup.getType, toHook.data(), toHook.size())) {
+        Log(LogLevel::Error, "modifier_lookup", "could not patch GetTypeFromToken; off");
+        return;
+    }
+    // fast_startup_lookups (installed after this) patches the same TryAddDynamicModifier scan and
+    // anchors fast_script_reader on its bytes; when it is on, leave that scan to it.
+    auto toStub = jumpTo(stub);
+    if (IniOn(self, "speed", "fast_startup_lookups", true)) {
+        Log(LogLevel::Info, "modifier_lookup", "TryAddDynamicModifier left to fast_startup_lookups");
+    } else if (!WriteCode(g_modLookup.loop, toStub.data(), toStub.size())) {
+        Log(LogLevel::Error, "modifier_lookup", "could not patch TryAddDynamicModifier; GetTypeFromToken only");
+    }
+    g_modInstalled = true;
+    Log(LogLevel::Info, "modifier_lookup", "on%s", g_modVerify ? "; verifying every lookup against the game's search" : "");
+}
+
+#ifdef SEF_DEV_STATS
+void LogModifierLookupStats() {
+    if (!g_modInstalled)
+        return;
+    AcquireSRWLockExclusive(&g_modLock);
+    const auto stats = g_modIndex->stats();
+    ReleaseSRWLockExclusive(&g_modLock);
+    Log(LogLevel::Stats, "modifier_lookup", "lookups=%llu hits=%llu indexed=%llu rebuilds=%llu verify=%d mismatches=%llu",
+        g_modCalls.load(), g_modHits.load(), stats.indexed, stats.rebuilds, g_modVerify, g_modMismatches.load());
+}
+#endif
+
 // ---- File lookups ----
 //
 // The game's virtual file system (PhysFS) tries each mounted folder in turn, so a load makes over a
@@ -270,7 +491,7 @@ void LogDeferredStats() {
 pathcache::Cache g_files;
 bool g_filesVerify = false;
 bool g_filesOn = false;
-devstats::Counter g_fileLookups{0}, g_fileAnswered{0}, g_fileCompared{0};
+devstats::Counter g_fileLookups{0}, g_fileAnswered{0}, g_filePresentAnswered{0}, g_fileCompared{0};
 std::atomic<uint64_t> g_fileMismatches{0}; // limits the verify log
 
 using CreateFileWFn = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
@@ -347,11 +568,35 @@ HANDLE WINAPI CreateFileWHook(LPCWSTR path, DWORD access, DWORD share, LPSECURIT
 }
 
 BOOL WINAPI GetAttributesHook(LPCWSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID out) {
-    if (!path)
+    if (!path || level != GetFileExInfoStandard || !out)
         return g_origGetAttributes(path, level, out);
-    DWORD cached = MissingError(path);
-    if (cached == 0)
+    g_fileLookups.fetch_add(1, std::memory_order_relaxed);
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    const pathcache::Answer ans = g_files.Query(path, &attr);
+    if (ans == pathcache::Answer::Unknown)
         return g_origGetAttributes(path, level, out);
+    if (ans == pathcache::Answer::Present) {
+        if (g_filesVerify) {
+            BOOL ok = g_origGetAttributes(path, level, out);
+            DWORD error = GetLastError();
+            g_fileCompared.fetch_add(1, std::memory_order_relaxed);
+            const auto* w = static_cast<const WIN32_FILE_ATTRIBUTE_DATA*>(out);
+            bool same = ok && w->dwFileAttributes == attr.dwFileAttributes && w->nFileSizeHigh == attr.nFileSizeHigh &&
+                        w->nFileSizeLow == attr.nFileSizeLow &&
+                        CompareFileTime(&w->ftLastWriteTime, &attr.ftLastWriteTime) == 0 &&
+                        CompareFileTime(&w->ftCreationTime, &attr.ftCreationTime) == 0;
+            if (!same && g_fileMismatches.fetch_add(1) < 20) {
+                Log(LogLevel::Error, "file_lookups", "MISMATCH: cache says present, file system says %s %lu: %s",
+                    ok ? "different attrs" : "error", ok ? 0 : error, LogPath(path).c_str());
+            }
+            SetLastError(error);
+            return ok;
+        }
+        *static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(out) = attr;
+        g_filePresentAnswered.fetch_add(1, std::memory_order_relaxed);
+        return TRUE;
+    }
+    DWORD cached = ans == pathcache::Answer::MissingFile ? ERROR_FILE_NOT_FOUND : ERROR_PATH_NOT_FOUND;
     if (g_filesVerify) {
         BOOL ok = g_origGetAttributes(path, level, out);
         DWORD error = GetLastError();
@@ -365,6 +610,14 @@ BOOL WINAPI GetAttributesHook(LPCWSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID
 }
 
 // The calls that change a folder: run them, then forget the listings of the paths they touched.
+void DropDirsKeepingError(LPCWSTR a, LPCWSTR b = nullptr) {
+    DWORD error = GetLastError();
+    if (a)
+        g_files.DropIfUnderRoot(a);
+    if (b)
+        g_files.DropIfUnderRoot(b);
+    SetLastError(error);
+}
 void InvalidateKeepingError(LPCWSTR a, LPCWSTR b = nullptr) {
     DWORD error = GetLastError();
     if (a)
@@ -375,7 +628,7 @@ void InvalidateKeepingError(LPCWSTR a, LPCWSTR b = nullptr) {
 }
 BOOL WINAPI CreateDirectoryWHook(LPCWSTR path, LPSECURITY_ATTRIBUTES security) {
     BOOL r = g_origCreateDirectoryW(path, security);
-    InvalidateKeepingError(path);
+    DropDirsKeepingError(path);
     return r;
 }
 BOOL WINAPI DeleteFileWHook(LPCWSTR path) {
@@ -385,53 +638,18 @@ BOOL WINAPI DeleteFileWHook(LPCWSTR path) {
 }
 BOOL WINAPI RemoveDirectoryWHook(LPCWSTR path) {
     BOOL r = g_origRemoveDirectoryW(path);
-    InvalidateKeepingError(path);
+    DropDirsKeepingError(path);
     return r;
 }
 BOOL WINAPI MoveFileExWHook(LPCWSTR from, LPCWSTR to, DWORD flags) {
     BOOL r = g_origMoveFileExW(from, to, flags);
-    InvalidateKeepingError(from, to);
+    DropDirsKeepingError(from, to);
     return r;
 }
 BOOL WINAPI MoveFileWHook(LPCWSTR from, LPCWSTR to) {
     BOOL r = g_origMoveFileW(from, to);
-    InvalidateKeepingError(from, to);
+    DropDirsKeepingError(from, to);
     return r;
-}
-
-// Points the exe's import of `function` from `dll` at `hook`. False if the exe doesn't import it.
-bool HookImport(const char* dll, const char* function, void* hook, void** original) {
-    auto base = reinterpret_cast<uint8_t*>(g_base);
-    auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress)
-        return false;
-    for (auto d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); d->Name; ++d) {
-        if (_stricmp(reinterpret_cast<const char*>(base + d->Name), dll) != 0 || !d->OriginalFirstThunk)
-            continue;
-        auto names = reinterpret_cast<IMAGE_THUNK_DATA*>(base + d->OriginalFirstThunk);
-        auto slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + d->FirstThunk);
-        for (; names->u1.AddressOfData; ++names, ++slots) {
-            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal))
-                continue;
-            auto byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
-            if (strcmp(byName->Name, function) != 0)
-                continue;
-            DWORD old;
-            if (!VirtualProtect(&slots->u1.Function, sizeof(void*), PAGE_READWRITE, &old))
-                return false;
-            *original = reinterpret_cast<void*>(slots->u1.Function);
-            slots->u1.Function = reinterpret_cast<ULONGLONG>(hook);
-            VirtualProtect(&slots->u1.Function, sizeof(void*), old, &old);
-            return true;
-        }
-    }
-    return false;
-}
-
-bool HookKernel32Import(const char* function, void* hook, void** original) {
-    return HookImport("KERNEL32.dll", function, hook, original);
 }
 
 void InstallFileLookups(HMODULE self) {
@@ -490,11 +708,13 @@ void LogFileLookupStats() {
     if (!g_filesOn)
         return;
     uint64_t lookups = g_fileLookups.load();
-    uint64_t answered = g_filesVerify ? g_fileCompared.load() : g_fileAnswered.load();
+    uint64_t missing = g_fileAnswered.load();
+    uint64_t present = g_filePresentAnswered.load();
+    uint64_t answered = g_filesVerify ? g_fileCompared.load() : (missing + present);
     Log(LogLevel::Stats, "file_lookups",
-        "lookups=%llu answered_missing=%llu answered_missing_pct=%.1f folder_listings=%llu "
+        "lookups=%llu answered_missing=%llu answered_present=%llu answered_pct=%.1f folder_listings=%llu "
         "verify=%d mismatches=%llu",
-        lookups, answered, lookups ? 100.0 * answered / lookups : 0.0, g_files.Listings(), g_filesVerify,
+        lookups, missing, present, lookups ? 100.0 * answered / lookups : 0.0, g_files.Listings(), g_filesVerify,
         g_fileMismatches.load());
 }
 #endif

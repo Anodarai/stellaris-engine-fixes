@@ -17,18 +17,12 @@ devstats::Counter g_perfCalcOffMain{0}, g_perfCalcFiltered{0};
 
 // Turns the starbase features off after a fault or an exception, with one log line.
 void StarbaseDisable(const char* where) {
-    if (g_starbaseTemplatesOn.exchange(false))
+    const bool any = g_starbaseTemplatesOn.exchange(false) | g_autoUpgradeOn.exchange(false) |
+                     g_reinforceOn.exchange(false);
+    if (any)
         Log(LogLevel::Error, "starbase_templates", "%s; disabled", where);
 }
 
-struct StarbaseControl {
-    using Callback = void (*)(StarbaseControl*, const void*);
-    const Callback* vtable = nullptr;
-    uint8_t* view = nullptr;
-    uint8_t* root = nullptr;
-    uint8_t* button = nullptr;
-    int action = 0;
-};
 // The Starbase tab gets one Templates button. It opens the native starbase side view (the
 // panel modules and buildings use) in an idle mode and fills it with these controls.
 constexpr int kStarbaseToggleAction = starbasetemplates::kPanelControls;
@@ -65,7 +59,7 @@ struct StarbasePanel {
 // outlives the panel closing, so a look at the native module list doesn't lose it. Each view
 // has its own: a starbase draft doesn't show in the waystation view's panel.
 struct StarbaseEditorState {
-    enum Mode { Manager, Editor, Picker } mode = Manager;
+    enum Mode { Manager, Editor, Picker, Reserve } mode = Manager;
     starbasetemplates::Draft draft;
     std::vector<starbasetemplates::LevelInfo> levels;          // the normal chain, as loaded
     std::vector<starbasetemplates::Choice> modules, buildings; // every definition, as loaded
@@ -76,11 +70,16 @@ struct StarbaseEditorState {
     bool pickFollow = true, thisKindOnly = true;
     std::vector<starbasetemplates::EditorRow> rows; // what the row buttons show, per mode
     std::vector<starbasetemplates::PickerRow> picks;
+    int reservePage = 0;
+    std::string reserveSelected;
+    std::vector<starbasetemplates::ReserveRow> reserveRows;
 };
 // One set of controls per view that shows stations: the starbase view (starbases, orbital rings
 // and deep space citadels) and the waystation view. Each view has its own side view, so its own
 // panel. `kind` is the selected station's kind: the templates listed and what New makes.
 struct StarbaseViewSlot {
+    uint8_t* view = nullptr; // the station view itself, set on reload even when Templates is off
+    uint8_t* root = nullptr; // its CContainerWindow root at that reload
     StarbaseControl toggle;
     StarbaseControl controls[starbasetemplates::kPanelControls];
     // One icon per row, over the row button's left end: the module or building an editor slot
@@ -97,7 +96,7 @@ StarbaseViewSlot* g_starbaseView = &g_starbaseViews[0]; // the one being refresh
 starbasetemplates::KindChains g_starbaseKinds;          // each kind's levels; read through StarbaseKinds
 StarbaseViewSlot* StarbaseSlotOfView(const uint8_t* view) {
     for (auto& slot : g_starbaseViews)
-        if (view && slot.toggle.view == view)
+        if (view && slot.view == view)
             return &slot;
     return nullptr;
 }
@@ -135,49 +134,42 @@ struct StarbaseSkin {
 StarbaseSkin g_starbaseSkin;
 void (*g_sideShowForSlot)(uint8_t*, uint8_t, int) = nullptr;
 void (*g_sideHide)(uint8_t*) = nullptr;
-void (*g_textChange)(uint8_t*, const char*) = nullptr;
-uint8_t* g_buttonMoveTo = nullptr;                // CButtonStandard::MoveTo, to recognise cloned buttons
 starbasetemplates::IconLocations g_starbaseIcons; // apply == nullptr: no icons
-uinavigation::Point* (*g_windowGetSize)(uint8_t*, uinavigation::Point*) = nullptr;
 void StarbaseNotice(std::string text) {
     g_starbaseView->panel.notice = std::move(text);
     g_starbaseView->panel.noticeAt = GetTickCount64();
     g_starbaseView->panel.dirty = true;
 }
-uishortcuts::TradeLocations g_starbaseDialogUi;
-uint8_t* g_starbaseButtonText = nullptr;
-uint8_t* g_starbaseButtonSize = nullptr;
 uint8_t* g_starbaseIsDesignable = nullptr;
 void (*g_starbaseViewUpdate)(uint8_t*) = nullptr;
 void (*g_waystationViewUpdate)(uint8_t*) = nullptr; // null: no Templates button on waystations
-uint8_t* g_starbaseDialog = nullptr;
-// The ship design library (shipdesignlibrary_runtime.inl) shares the naming dialog and its hooks.
-uint8_t* g_designDialog = nullptr;
-std::string g_designDialogError;
 uint32_t g_starbaseDialogId = UINT32_MAX;
 uint32_t g_starbaseDialogOwner = UINT32_MAX;
 bool g_starbaseDialogGlobal = false;
 bool g_starbaseDialogDraft = false;               // saving the editor's draft, not the selected starbase
 bool g_starbaseDialogCode = false;                // reading a share code, not a template name
+bool g_starbaseDialogReserve = false;             // reading a stockpile reserve threshold
+std::string g_starbaseDialogReserveKey;           // resource key being edited in the reserve dialog
 StarbaseViewSlot* g_starbaseDialogView = nullptr; // the view whose panel opened the dialog
 uint64_t g_starbaseDialogGeneration = 0;
 starbasetemplates::Layout g_starbaseDialogLayout;
 std::string g_starbaseSelected;
-std::string g_starbaseDialogError;
-TradeUiAction g_starbaseAcceptOriginal = nullptr;
-TradeUiDestroy g_starbaseDestroyOriginal = nullptr;
 std::map<uint32_t, ULONGLONG> g_starbasePostedAt;
 ULONGLONG g_starbaseLastPass = 0;
 uint32_t g_starbaseLastId = 0;
 
-uint32_t StarbaseLocalCountry() {
-    if (!g_starbaseTemplatesOn || StoreMultiplayer())
-        return UINT32_MAX;
+uint8_t* StarbaseLocalCountryPtr() {
+    if (!AnyStarbaseFeatureOn() || StoreMultiplayer())
+        return nullptr;
     const auto& s = g_starbaseTemplateReader.selection;
     auto* state = starbasetemplates::ReadField<uint8_t*>(s.gameState);
     if (!state)
-        return UINT32_MAX;
-    auto* country = starbasetemplates::CallOwner(s.observedCountry, state);
+        return nullptr;
+    return starbasetemplates::CallOwner(s.observedCountry, state);
+}
+
+uint32_t StarbaseLocalCountry() {
+    auto* country = StarbaseLocalCountryPtr();
     return country ? starbasetemplates::ReadField<uint32_t>(country, 0x20) : UINT32_MAX;
 }
 
@@ -219,9 +211,10 @@ void StarbaseUpdateKind(const starbasetemplates::State& state) {
 
 starbasetemplates::Submission StarbaseSubmitGuarded(const starbasetemplates::CommandApi& api, uint32_t owner,
                                                     uint8_t* base, const starbasetemplates::Order& order,
-                                                    uint8_t* definition, bool post) {
+                                                    uint8_t* definition, bool post, int64_t* costOut = nullptr,
+                                                    int32_t costCount = 0) {
     __try {
-        return starbasetemplates::Submit(api, owner, base, order, definition, post);
+        return starbasetemplates::Submit(api, owner, base, order, definition, post, costOut, costCount);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_starbaseTemplatesOn = false;
         Log(LogLevel::Error, "starbase_templates", "native construction fault; disabled");

@@ -65,6 +65,10 @@ CASES = (
     Case("speed", "fast_intel_lookup", component="fleet_intel", on_message="hooks installed"),
     Case("speed", "skip_empty_combat_entries", component="combat_map", on_message="hook installed"),
     Case("speed", "mega_afford_cache", component="mega_afford", on_message="hooks installed"),
+    Case("speed", "ai_distance_cache", component="ai_distance", on_message="hooks installed"),
+    Case("speed", "fast_ship_modifiers", component="ship_modifiers", on_message="hooks installed"),
+    Case("speed", "fast_faction_approval", component="faction_approval", on_message="hooks installed"),
+    Case("speed", "smooth_fleet_loop", component="smooth_fleet_loop", on_message="on:"),
     Case("speed", "fast_income_target", component="ai_income_targets", on_message="rounds after the first are counted",
          common=(("numeric_fixes", "income_target_arithmetic", 0),)),
     Case("speed", "fast_file_lookups", component="file_lookups", on_message="import hooks installed"),
@@ -165,11 +169,17 @@ def atomic_copy(source, target):
         temp.unlink(missing_ok=True)
 
 
-def require_idle():
+def require_idle(wait=0.0):
+    """Raises unless no stellaris.exe runs; waits up to `wait` seconds for one that is exiting."""
     command = ["tasklist", "/FI", "IMAGENAME eq stellaris.exe", "/FO", "CSV", "/NH"]
-    result = subprocess.run(command, capture_output=True, check=True, text=True, errors="replace")
-    if any(row and row[0].casefold() == "stellaris.exe" for row in csv.reader(result.stdout.splitlines())):
-        raise BenchError("Close Stellaris before running the benchmarks.")
+    deadline = time.monotonic() + wait
+    while True:
+        result = subprocess.run(command, capture_output=True, check=True, text=True, errors="replace")
+        if not any(row and row[0].casefold() == "stellaris.exe" for row in csv.reader(result.stdout.splitlines())):
+            return
+        if time.monotonic() >= deadline:
+            raise BenchError("Close Stellaris before running the benchmarks.")
+        time.sleep(0.5)
 
 
 @contextmanager
@@ -199,7 +209,7 @@ def benchmark_install(game, output, dll):
     finally:
         if restore_needed:
             try:
-                require_idle()
+                require_idle(wait=300)  # a late-game exit can take minutes (seen on the 2450 saves)
                 for name, existed in originals.items():
                     target = game / name
                     if existed:
@@ -309,7 +319,7 @@ def clear_status():
         _status_shown = 0
 
 
-def poll_results(process, path, load_timeout, run_timeout, cancel):
+def poll_results(process, path, load_timeout, run_timeout, cancel, on_checkpoint=None):
     deadline = time.monotonic() + load_timeout
     loaded = False
     offset = 0
@@ -333,9 +343,12 @@ def poll_results(process, path, load_timeout, run_timeout, cancel):
                 continue
             level, component, message = record.groups()
             if component == "status":
-                show_status(message.strip())
+                timestamp = line.partition(" ")[0]
+                show_status(f"{timestamp} {message.strip()}")
             if component == "sef_auto_bench" and level == "ERROR":
                 raise BenchError(message)
+            if component == "sef_auto_bench" and on_checkpoint and message.startswith("checkpoint_requested="):
+                on_checkpoint(message.removeprefix("checkpoint_requested=").strip())
             if component == "sef_auto_bench" and message.startswith("ready_tick_ms=") and not loaded:
                 deadline = time.monotonic() + run_timeout
                 loaded = True
@@ -379,7 +392,7 @@ def extract_result(log, case, value, launch_tick, cfg, hours, warmup, days, run_
     if (ready["save_date"] != format_date(hours) or bench["first_date"] != format_date(hours + 24 * warmup)
             or bench["last_date"] != format_date(hours + 24 * (warmup + days)) or int(bench["days"]) != days
             or bench["speed"] != "5" or bench["speed_changed"] != "0" or bench["smoothing_changed"] != "0"
-            or float(bench["paused_s"]) > 0):
+            or (float(bench["paused_s"]) > 0 and not cfg.getint("benchmark", "checkpoints", fallback=0))):
         raise BenchError("Unexpected date, speed, pause or frame smoothing in the measurement")
     if (int(bench["in_tick_frame_ms"]) != cfg.getint("speed", "in_tick_frame_ms")
             or int(bench["batch_ticks"]) != cfg.getint("speed", "batch_ticks")):
@@ -436,7 +449,8 @@ def check_headless(log, settings):
         raise BenchError("The game log does not show the requested affinity")
 
 
-def run_trial(args, game, folder, save, date, hours, warmup, days, case, value, *, next_saves=(), on_result=None):
+def run_trial(args, game, folder, save, date, hours, warmup, days, case, value, *, next_saves=(), on_result=None,
+              checkpoints=(), on_checkpoint=None):
     folder.mkdir()
     cfg = config_for(args.ini, case, value, hours, warmup, days, args.huge_pages_gib if case else 1)
     headless = getattr(args, "headless", None)
@@ -444,6 +458,14 @@ def run_trial(args, game, folder, save, date, hours, warmup, days, case, value, 
         cfg["headless"] = headless
     if getattr(args, "dump_gamestate", False):
         cfg["benchmark"]["dump_gamestate"] = "1"
+    if getattr(args, "observe", False):
+        cfg["benchmark"]["observe"] = "1"
+    if getattr(args, "script_profiler", False):
+        cfg["benchmark"]["script_profiler"] = "1"
+    if checkpoints:
+        cfg["benchmark"]["checkpoints"] = str(len(checkpoints))
+        for number, checkpoint in enumerate(checkpoints, 1):
+            cfg["benchmark"][f"checkpoint_hours_{number}"] = str(checkpoint)
     hidden = bool(headless) and headless.get("enabled") == "1" and headless.get("hide_window") == "1"
     if next_saves:
         cfg["benchmark"]["runs"] = str(len(next_saves) + 1)
@@ -475,14 +497,52 @@ def run_trial(args, game, folder, save, date, hours, warmup, days, case, value, 
             process, desktop = launch.enter_context(private_game(command, game, env))
         else:
             process, desktop = subprocess.Popen(command, cwd=game, env=env), None
+        cancel = folder.parent / "CANCEL"
+        saved_checkpoints = []
+
+        def preserve_checkpoint(label):
+            index = len(saved_checkpoints)
+            if index >= len(checkpoints) or label != format_date(checkpoints[index]):
+                raise BenchError(f"Unexpected checkpoint date {label}")
+            source = profile / "save games" / f"sef_{label}.sav"
+            dest = folder.parent / "checkpoints" / f"{label}.sav"
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                if cancel.exists():
+                    raise Cancelled("Benchmark cancelled")
+                if process.poll() is not None:
+                    raise BenchError(f"Game exited with code {process.returncode} while saving {label}")
+                try:
+                    saved_date, _ = read_save(source)
+                    with ZipFile(source) as archive:
+                        bad_file = archive.testzip()
+                except (FileNotFoundError, PermissionError, BadZipFile):
+                    time.sleep(0.25)
+                    continue
+                if saved_date != label or bad_file:
+                    raise BenchError(f"Invalid checkpoint {label}: date={saved_date}, bad entry={bad_file}")
+                dest.parent.mkdir(exist_ok=True)
+                atomic_copy(source, dest)
+                saved_checkpoints.append(label)
+                if on_checkpoint:
+                    on_checkpoint(label, dest)
+                (profile / f"sef-checkpoint-{label}.ready").touch()
+                return
+            raise BenchError(f"The game did not finish writing checkpoint {label} within 180 seconds")
+
         try:
-            logs = poll_results(process, live_log, args.load_timeout, args.run_timeout, folder.parent / "CANCEL")
+            logs = poll_results(process, live_log, args.load_timeout, args.run_timeout, cancel,
+                                on_checkpoint=preserve_checkpoint if checkpoints else None)
             for number, (_, save_hours) in enumerate([(save, hours), *next_saves], 1):
                 chunk = next(logs)
                 result = extract_result(chunk, case, value, launch_tick, cfg, save_hours, warmup, days,
                                         number if case is None else None)
                 if number == 1 and headless is not None:
                     check_headless(chunk, headless)
+                if getattr(args, "observe", False) and "mode=observer date=" not in chunk:
+                    raise BenchError("The game did not verify observer mode")
+                if len(saved_checkpoints) != len(checkpoints):
+                    raise BenchError("The game finished before all requested checkpoints were preserved")
                 if desktop and not game_windows(process.pid, desktop, hidden=hidden):
                     raise BenchError("The game has no window on the requested private desktop")
                 if cfg["benchmark"].get("dump_gamestate") == "1":
@@ -509,7 +569,7 @@ def run_trial(args, game, folder, save, date, hours, warmup, days, case, value, 
                 shutil.copyfile(live_log, folder / LOG)
             if (profile / "logs" / "error.log").is_file():
                 shutil.copyfile(profile / "logs" / "error.log", folder / "game-errors.log")
-            for name in ("system.log", "game.log"):
+            for name in ("system.log", "game.log", "script_profiling.log", "script_profiling_summary.log"):
                 if (profile / "logs" / name).is_file():
                     shutil.copyfile(profile / "logs" / name, folder / f"game-{name}")
         if shutdown["method"] == "exit" and shutdown["exit_code"] != 0:

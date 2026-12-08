@@ -146,6 +146,40 @@ inline bool LocateEffectCommand(const Image& img, uint8_t** gameState, uint8_t**
     return true;
 }
 
+// CGameState::GetLocalObserved (Steam 4.5.2 +2659F0, 4.6.1 +3029C0): the country the local player sees,
+// or the null country in observer mode. It resolves the local country's reference (+0x67: the id's
+// offset, compared with the reference) and returns the null country (+0x6d) when that fails.
+constexpr char kGetLocalObserved[] =
+    "40 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 48 8B CB 48 83 78 ?? 00 74 ?? E8 ?? ?? ?? ?? "
+    "48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 40 ?? EB ?? E8 ?? ?? ?? ?? "
+    "48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 40 ?? 41 8B C0 25 FF FF FF 00 3B 42 ?? 73 ?? "
+    "8B C8 48 8B 42 ?? 48 03 C9 48 8B 44 C8 ?? 48 85 C0 74 ?? "
+    "44 39 40 ?? 74 ?? 48 8B 05 ?? ?? ?? ?? 48 83 C4 20 5B C3";
+
+struct LocalObserved {
+    uint8_t* get = nullptr;           // const CCountry* (__fastcall*)(const CGameState*)
+    uint8_t** nullCountry = nullptr;  // what it returns when no country is played
+    size_t countryId = 0;
+};
+
+// `readExecute` is ReadAndExecuteEffect from LocateEffectCommand, whose call to GetLocalObserved confirms the match.
+inline bool LocateLocalObserved(const Image& img, uint8_t* readExecute, LocalObserved& out, std::string& error) {
+    uint8_t* p = FindOne(img, "CGameState::GetLocalObserved", kGetLocalObserved, error);
+    if (!p)
+        return false;
+    auto rip = [p](size_t offset) { return RelTarget(p + offset, p + offset + 4); };
+    auto calls = FindAll(readExecute, readExecute + kReadAndExecuteEffectSearch, Parse(kCallLocalObserved), 2);
+    if (calls.size() != 1 || RelTarget(calls[0] + 8, calls[0] + 12) != p || rip(10) != rip(25) ||
+        rip(10) != rip(48) || rip(32) != rip(55)) {
+        error = "CGameState::GetLocalObserved: its callers or country lookups disagree";
+        return false;
+    }
+    out.get = p;
+    out.countryId = p[0x67];
+    out.nullCountry = reinterpret_cast<uint8_t**>(rip(0x6d));
+    return true;
+}
+
 inline bool LocateSaves(const Image& img, SaveLocations& out, std::string& error) {
     out.startSave = FindOne(img, "CSaveGameTaskManager::StartSaveToPath", kStartSaveToPath, error);
     if (!out.startSave)

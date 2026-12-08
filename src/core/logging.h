@@ -2,10 +2,13 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <memory>
 #include <new>
+#include <string>
+#include <vector>
 
 enum class LogLevel { Error, Warn, Info, Debug, Stats };
 using LogFn = void (*)(LogLevel level, const char* component, const char* fmt, ...);
@@ -24,6 +27,53 @@ inline const char* LogLevelName(LogLevel level) {
         return "STATS";
     }
     return "ERROR";
+}
+
+// Moves the previous launch's log, if there is one, into `folder` (made if missing, as is its
+// parent), named after the time it was last written to (UTC). Returns 0, or the Windows error that
+// left the log where it was.
+inline DWORD KeepOldLog(const std::wstring& log, const std::wstring& folder) {
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExW(log.c_str(), GetFileExInfoStandard, &data)) {
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND ? 0 : error;
+    }
+    SYSTEMTIME t;
+    if (!FileTimeToSystemTime(&data.ftLastWriteTime, &t))
+        return GetLastError();
+    CreateDirectoryW(folder.substr(0, folder.find_last_of(L'\\')).c_str(), nullptr);
+    CreateDirectoryW(folder.c_str(), nullptr);
+    wchar_t name[64];
+    swprintf_s(name, L"\\stellaris-engine-fixes_%04u-%02u-%02u_%02u-%02u-%02u", unsigned(t.wYear), unsigned(t.wMonth),
+               unsigned(t.wDay), unsigned(t.wHour), unsigned(t.wMinute), unsigned(t.wSecond));
+    const std::wstring stem = folder + name;
+    // A second log of the same second gets _2, _3, ...
+    for (int i = 1; i < 100; ++i) {
+        const std::wstring target = stem + (i > 1 ? L"_" + std::to_wstring(i) : std::wstring()) + L".log";
+        if (MoveFileW(log.c_str(), target.c_str()))
+            return 0;
+        if (GetLastError() != ERROR_ALREADY_EXISTS)
+            break;
+    }
+    return GetLastError();
+}
+
+// Deletes the oldest logs KeepOldLog put into `folder` until `limit` are left; 0 or less keeps all.
+inline void PruneOldLogs(const std::wstring& folder, int limit) {
+    if (limit <= 0)
+        return;
+    WIN32_FIND_DATAW found;
+    HANDLE search = FindFirstFileW((folder + L"\\stellaris-engine-fixes_*.log").c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE)
+        return;
+    std::vector<std::wstring> names;
+    do
+        names.push_back(found.cFileName);
+    while (FindNextFileW(search, &found));
+    FindClose(search);
+    std::sort(names.begin(), names.end()); // the time in the name: oldest first
+    for (size_t i = 0; i + limit < names.size(); ++i)
+        DeleteFileW((folder + L"\\" + names[i]).c_str());
 }
 
 // The caller serializes records and flushes them for live readers.

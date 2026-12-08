@@ -85,13 +85,13 @@ inline bool VisibleCategory(numericpatch::Context& c, const void* opaque) {
 }
 inline bool Locate(const locate::Image& image, Locations& l, std::string& error) {
     if (!incomeatomic::Locate(image, l.tables, error) ||
-        !incomeproducers::Locate(image, l.producers, l.pass, l.tables.borealis, error))
+        !incomeproducers::Locate(image, l.producers, l.pass, l.tables, error))
         return false;
     const bool is460 = l.tables.borealis;
     for (int i = 0; i < 2; ++i) {
         l.begin[i] = {&l, i};
         auto& b = l.boundaries[i];
-        b.at = l.tables.roots[i] + (is460 ? (i ? 0xdb : 0xcd) : (i ? 0xdc : 0xde));
+        b.at = l.tables.dispatch[i];
         b.stolen = b.span = 7;
         b.ripOperand = 3;
         b.handler = &Begin;

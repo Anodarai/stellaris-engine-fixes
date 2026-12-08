@@ -226,6 +226,250 @@ inline bool LocateMegaAfford(const Image& img, MegaAffordLocations& out, std::st
     return out.findBest != nullptr;
 }
 
+// --- AI fleet assignment distances (ai_distance_cache) --------------------------------------
+
+// CAIMilitaryMinister::TryAssignMilitaryFleetsToGroup sorts the available fleets by their distance
+// to the target, and the sort's comparator calls CGalacticMapCache::GetDistance for both fleets: a
+// bypass-aware A* search per call (re/late_game_461.md section 2).
+struct AiDistanceLocations {
+    uint8_t* getDistance = nullptr;   // CGalacticMapCache::GetDistance(out, country, from, to) (hooked)
+    uint8_t* insertionCall = nullptr; // the call of the sort's insertion-sort instance (redirected)
+    uint8_t* stableCall = nullptr;    // the call of its stable-sort instance (redirected)
+    uint8_t* insertionSort = nullptr; // _Insertion_sort_unchecked(first, last, pred*)
+    uint8_t* stableSort = nullptr;    // _Stable_sort_unchecked(first, last, count, buffer, size, pred*)
+};
+
+// GetDistance: the prologue (its first 15 bytes, three spills, are taken), the map cache's flag,
+// both systems' validity calls and "same system: 0". Matches once in every Windows build 4.5.2-4.6.1.
+constexpr char kGetDistance[] =
+    "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 40 83 3D ?? ?? ?? ?? 00 49 8B F9 49 8B F0 "
+    "48 8B EA 48 8B D9 0F 84 ?? ?? ?? ?? 49 8B 00 49 8B C8 FF 50 08 84 C0 0F 84 ?? ?? ?? ?? 48 8B 07 48 8B CF "
+    "FF 50 08 84 C0 74 ?? 48 3B F7 75 ?? 48 C7 03 00 00 00 00";
+
+constexpr size_t kGetDistanceStolenBytes = 15;
+
+// TryAssignMilitaryFleetsToGroup's sort of the fleet array: up to 32 fleets an insertion sort (+44),
+// else a temporary buffer and a stable sort (+122), both with the comparator lambda.
+constexpr char kFleetDistanceSort[] =
+    "4D 8B 77 08 48 8D 44 24 ?? 48 89 44 24 ?? 4C 89 6C 24 ?? 49 63 7F 14 49 8D 2C FE 48 83 FF 20 7F ?? "
+    "4C 8D 44 24 ?? 48 8B D5 49 8B CE E8 ?? ?? ?? ?? EB ?? 48 8B C7 48 99 48 2B C2 48 D1 F8 48 8B D7 48 2B D0 "
+    "48 8D 8C 24 ?? ?? ?? ?? E8 ?? ?? ?? ?? 90 48 8D 44 24 ?? 48 89 44 24 28 48 8B 84 24 ?? ?? ?? ?? "
+    "48 89 44 24 20 4C 8B 8C 24 ?? ?? ?? ?? 4C 8B C7 48 8B D5 49 8B CE E8 ?? ?? ?? ??";
+
+inline bool LocateAiDistance(const Image& img, AiDistanceLocations& out, std::string& error) {
+    out.getDistance = FindOne(img, "CGalacticMapCache::GetDistance", kGetDistance, error);
+    if (!out.getDistance)
+        return false;
+    uint8_t* p = FindOne(img, "the AI's fleet distance sort", kFleetDistanceSort, error);
+    if (!p)
+        return false;
+    out.insertionCall = p + 44;
+    out.stableCall = p + 122;
+    out.insertionSort = RelTarget(p + 45, p + 49);
+    out.stableSort = RelTarget(p + 123, p + 127);
+    // The insertion sort calls the comparator, and the comparator calls GetDistance: that is what
+    // ties this sort to the distances.
+    for (const uint8_t* q = out.insertionSort; q + 5 <= out.insertionSort + 0xC0; ++q) {
+        if (*q != 0xE8)
+            continue;
+        const uint8_t* lambda = RelTarget(q + 1, q + 5);
+        if (CallsWithin(img, lambda, 0x180, out.getDistance))
+            return true;
+    }
+    error = "the AI's fleet distance sort: its comparator doesn't call GetDistance";
+    return false;
+}
+
+// --- Ship modifier lookups (fast_ship_modifiers) ---------------------------------------------
+
+// CShipSize::GetModifierValue(size, out, modifier, type): two linear searches of the modifier's
+// type array (re/late_game_461.md section 3). The pattern is the whole function, with only its three
+// GetModifierType calls and the modifier type table's global left open, so a match is exactly the
+// code fast_ship_modifiers reproduces: types `int`s at +0x10, count +0x1C, values at +0x38 in 16-byte
+// entries; type records 0xB0 bytes with flag bit 5 at +0xA8 (clamp to 0..100000). Identical in every
+// Windows build 4.5.2-4.6.1.
+struct ShipModifierLocations {
+    uint8_t* getValue = nullptr;     // CShipSize::GetModifierValue (hooked)
+    uint8_t* getType = nullptr;      // CShipSize::GetModifierType(size, type)
+    uint8_t** typeTable = nullptr;   // the modifier type records (a pointer, read at each call)
+};
+
+constexpr char kShipModifierValue[] =
+    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 54 41 56 41 57 48 83 EC 20 41 8B "
+    "70 1C 33 DB 4C 8B 3D ?? ?? ?? ?? 49 8B E8 4C 8B F2 4C 8B D1 8B C3 41 BC A0 86 01 00 85 F6 7E 13 "
+    "49 8B 50 10 48 63 C8 44 39 0C 8A 74 38 FF C0 3B C6 7C F1 41 8B D1 49 8B CA E8 ?? ?? ?? ?? 8B D0 "
+    "48 8B FB 85 F6 0F 8E A4 00 00 00 4C 8B 45 10 8B C3 48 63 C8 41 39 14 88 74 5C FF C0 3B C6 7C F1 "
+    "E9 8A 00 00 00 49 8B 78 38 48 03 C9 49 63 C1 48 8B 3C CF 48 69 C8 B0 00 00 00 42 8B 84 39 A8 00 "
+    "00 00 C1 E8 05 A8 01 74 1E 48 85 FF 79 12 41 8B D1 49 8B CA 48 8B FB E8 ?? ?? ?? ?? 8B D0 EB AB "
+    "49 3B FC 49 0F 4F FC 41 8B D1 49 8B CA E8 ?? ?? ?? ?? 8B D0 EB 95 48 8B 45 38 48 03 C9 48 8B 04 "
+    "C8 48 63 CA 48 69 D1 B0 00 00 00 42 8B 8C 3A A8 00 00 00 C1 E9 05 F6 C1 01 74 11 48 85 C0 78 0F "
+    "49 3B C4 48 8B D8 49 0F 4F DC EB 03 48 8B D8 48 8B 6C 24 48 48 8D 04 3B 48 8B 5C 24 40 48 8B 74 "
+    "24 50 48 8B 7C 24 58 49 89 06 49 8B C6 48 83 C4 20 41 5F 41 5E 41 5C C3";
+
+constexpr size_t kShipModifierValueStolenBytes = 20; // four register spills
+
+inline bool LocateShipModifiers(const Image& img, ShipModifierLocations& out, std::string& error) {
+    uint8_t* f = FindOne(img, "CShipSize::GetModifierValue", kShipModifierValue, error);
+    if (!f)
+        return false;
+    out.getValue = f;
+    out.typeTable = reinterpret_cast<uint8_t**>(RelTarget(f + 0x27, f + 0x2B));
+    out.getType = RelTarget(f + 0x5A, f + 0x5E);
+    if (RelTarget(f + 0xB8, f + 0xBC) != out.getType || RelTarget(f + 0xCE, f + 0xD2) != out.getType) {
+        error = "CShipSize::GetModifierValue: its three GetModifierType calls differ";
+        return false;
+    }
+    return true;
+}
+
+// --- Faction approval (fast_faction_approval) -----------------------------------------------
+
+// CPopFactionDemandType::CalcApprovalEffect(demand, int64* out, CPopFaction*), 4.6.0 and later
+// (re/script_profile_461.md section 1). After IsFulfilled it takes one of two branches, the same
+// code with the demand's approval and the modifier type differing: scale the approval by 0.01, find
+// the faction's country (TPdxRef lookup, the null country if there is none), copy the country's and
+// the faction's modifiers into a new two-element array and call the multiplier function on it.
+// kFactionApproval runs from the start through the first branch's multiplier call; kFactionApprovalElse
+// is the second branch, where the first's jz goes. The offsets, globals and call targets are left
+// open and read from both, which must agree. kFactionMultiplier is the whole multiplier function,
+// with only the modifier type table's global open: types `int`s at +0x10, count +0x1C, values at
+// +0x38 in 16-byte entries, type records 0xB0 bytes with the floor at +0xA0 and the clamp flag (bit 5)
+// at +0xA8. 4.5.x computes approval differently and has none of these.
+struct FactionApprovalLocations {
+    uint8_t* calcApproval = nullptr; // CPopFactionDemandType::CalcApprovalEffect (hooked)
+    uint8_t* isFulfilled = nullptr;  // CPopFactionDemandType::IsFulfilled(demand, faction) -> bool
+    uint8_t* multiplier = nullptr;   // the modifier multiplier function (only checked)
+    uint8_t** countryDb = nullptr;   // TPdxRef<CCountry>::_pDatabase
+    uint8_t** nullCountry = nullptr; // the country used when the faction has none
+    uint8_t** typeTable = nullptr;   // the modifier type records (a pointer, read at each call)
+    uint32_t approval[2] = {};       // demand: the approval when fulfilled, and when not
+    int32_t type[2] = {};            // the modifier type for each case
+    uint32_t factionCountry = 0;     // faction: its country's id
+    uint32_t countryId = 0;          // country: its own id
+    uint32_t countryModifier = 0;    // country: its CModifier
+    uint32_t factionModifier = 0;    // faction: its CModifier
+};
+
+constexpr char kFactionApproval[] =
+    "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 41 56 41 57 48 8D AC 24 40 FF FF FF 48 81 EC C0 "
+    "01 00 00 49 8B D8 4C 8B FA 48 8B F9 49 8B D0 E8 ?? ?? ?? ?? 48 B9 66 E6 09 6A 01 00 00 00 84 C0 "
+    "B8 33 F3 04 B5 0F 84 ?? ?? ?? ?? 4C 8B 8F ?? ?? ?? ?? 49 03 C1 48 3B C1 77 24 49 69 C9 E8 03 00 "
+    "00 48 B8 09 E1 D1 C6 11 6B F1 29 48 F7 E9 48 C1 FA 0E 48 8B C2 48 C1 E8 3F 48 03 D0 EB 5E 41 BA "
+    "E8 03 00 00 45 8B C2 4D 3B CA 4D 0F 4F C1 4D 0F 4C D1 49 B9 09 E1 D1 C6 11 6B F1 29 49 8B C1 49 "
+    "F7 E8 48 8B CA 48 C1 F9 0E 48 8B C1 48 C1 E8 3F 48 03 C8 48 69 C1 A0 86 01 00 4C 2B C0 4D 0F AF "
+    "C2 49 0F AF CA 49 8B C1 49 F7 E8 48 C1 FA 0E 48 8B C2 48 C1 E8 3F 48 03 D0 48 03 D1 48 89 95 F8 "
+    "00 00 00 8B 43 ?? 4C 8B 05 ?? ?? ?? ?? 4D 85 C0 74 26 8B C8 81 E1 FF FF FF 00 41 3B 48 20 73 18 "
+    "8B D1 48 03 D2 49 8B 48 18 48 8B 54 D1 08 48 85 D2 74 05 39 42 ?? 74 07 48 8B 15 ?? ?? ?? ?? 48 "
+    "81 C2 ?? ?? ?? ?? 48 8D 4C 24 50 E8 ?? ?? ?? ?? 90 48 8D 93 ?? ?? ?? ?? 48 8D 4D 08 E8 ?? ?? ?? "
+    "?? 90 48 8D 3D ?? ?? ?? ?? 48 89 7C 24 30 33 DB 48 89 5C 24 38 48 89 5C 24 40 44 8D 4B 02 4C 8D "
+    "44 24 50 33 D2 48 8D 4C 24 30 E8 ?? ?? ?? ?? 41 B9 ?? ?? ?? ?? 4C 8D 44 24 30 48 8D 95 F8 00 00 "
+    "00 48 8D 4C 24 48 E8 ?? ?? ?? ??";
+
+constexpr char kFactionApprovalElse[] =
+    "48 8B 97 ?? ?? ?? ?? 48 03 C2 48 3B C1 77 24 48 69 CA E8 03 00 00 48 B8 09 E1 D1 C6 11 6B F1 29 "
+    "48 F7 E9 48 C1 FA 0E 48 8B C2 48 C1 E8 3F 48 03 D0 EB 5E 41 BA E8 03 00 00 45 8B C2 49 3B D2 4C "
+    "0F 4F C2 4C 0F 4C D2 49 B9 09 E1 D1 C6 11 6B F1 29 49 8B C1 49 F7 E8 48 8B CA 48 C1 F9 0E 48 8B "
+    "C1 48 C1 E8 3F 48 03 C8 48 69 C1 A0 86 01 00 4C 2B C0 4D 0F AF C2 49 0F AF CA 49 8B C1 49 F7 E8 "
+    "48 C1 FA 0E 48 8B C2 48 C1 E8 3F 48 03 D0 48 03 D1 48 89 95 F8 00 00 00 8B 43 ?? 4C 8B 05 ?? ?? "
+    "?? ?? 4D 85 C0 74 26 8B C8 81 E1 FF FF FF 00 41 3B 48 20 73 18 8B D1 48 03 D2 49 8B 48 18 48 8B "
+    "54 D1 08 48 85 D2 74 05 39 42 ?? 74 07 48 8B 15 ?? ?? ?? ?? 48 81 C2 ?? ?? ?? ?? 48 8D 4C 24 50 "
+    "E8 ?? ?? ?? ?? 90 48 8D 93 ?? ?? ?? ?? 48 8D 4D 08 E8 ?? ?? ?? ?? 90 48 8D 3D ?? ?? ?? ?? 48 89 "
+    "7C 24 30 33 DB 48 89 5C 24 38 48 89 5C 24 40 44 8D 4B 02 4C 8D 44 24 50 33 D2 48 8D 4C 24 30 E8 "
+    "?? ?? ?? ?? 41 B9 ?? ?? ?? ?? 4C 8D 44 24 30 48 8D 95 F8 00 00 00 48 8D 4C 24 48 E8 ?? ?? ?? ??";
+
+constexpr char kFactionMultiplier[] =
+    "40 53 56 41 54 41 57 49 63 D9 4C 8B E2 4C 8B F9 81 FB FF FF FF 7F 7C 12 BE A0 86 01 00 48 8B C1 "
+    "48 89 31 41 5F 41 5C 5E 5B C3 4D 8B 48 08 49 63 40 14 48 89 6C 24 28 48 69 E8 B8 00 00 00 48 89 "
+    "7C 24 30 33 FF 49 03 E9 8B D7 8B CF 4C 3B CD 0F 84 7E 00 00 00 4C 89 6C 24 38 BE A0 86 01 00 4C "
+    "69 EB B0 00 00 00 4C 89 74 24 40 4C 03 2D ?? ?? ?? ?? 4D 8B B5 A0 00 00 00 0F 1F 80 00 00 00 00 "
+    "45 8B 51 1C 49 3B D6 49 8B C6 48 0F 4F C2 48 8B D0 8B C7 45 85 D2 7E 1C 4D 8B 59 10 0F 1F 40 00 "
+    "4C 63 C0 43 39 1C 83 0F 84 94 00 00 00 FF C0 41 3B C2 7C EC 48 8B C7 48 03 C8 49 81 C1 B8 00 00 "
+    "00 4C 3B CD 75 BA 4C 8B 74 24 40 48 8B F9 4C 8B 6C 24 38 48 8B 6C 24 28 48 8D 8F A0 86 01 00 48 "
+    "8B 7C 24 30 48 3B D1 41 B8 33 F3 04 B5 49 B9 66 E6 09 6A 01 00 00 00 48 0F 4F CA 49 8B 14 24 4A "
+    "8D 04 02 49 3B C1 77 6B 4A 8D 04 01 49 3B C1 77 62 48 0F AF D1 48 B8 09 E1 D1 C6 11 6B F1 29 48 "
+    "F7 EA 48 C1 FA 0E 48 8B C2 48 C1 E8 3F 48 03 D0 49 8B C7 49 89 14 24 49 89 0F 41 5F 41 5C 5E 5B "
+    "C3 41 8B 85 A8 00 00 00 4D 03 C0 C1 E8 05 A8 01 49 8B 41 38 4A 8B 04 C0 0F 84 59 FF FF FF 48 85 "
+    "C0 0F 88 4D FF FF FF 48 3B C6 48 0F 4F C6 E9 44 FF FF FF 48 3B CA 49 BB 09 E1 D1 C6 11 6B F1 29 "
+    "4C 8B C9 4C 8B D1 4C 0F 4C CA 4C 0F 4F D2 49 8B C3 49 F7 E9 4C 8B C2 49 C1 F8 0E 49 8B C0 48 C1 "
+    "E8 3F 4C 03 C0 49 69 C0 A0 86 01 00 4D 0F AF C2 4C 2B C8 49 8B C3 4D 0F AF CA 49 F7 E9 48 C1 FA "
+    "0E 48 8B C2 48 C1 E8 3F 48 03 D0 49 8B C7 49 03 D0 49 89 14 24 49 89 0F 41 5F 41 5C 5E 5B C3";
+
+constexpr size_t kFactionApprovalStolenBytes = 20; // three register spills, push rbp, r14, r15
+
+// Where the two branches keep the same things: the second starts 0x1E6 bytes before the first's
+// offsets would put them, so each is given for both.
+struct FactionBranchOffsets {
+    size_t approval, factionCountry, countryDb, countryId, nullCountry, countryModifier, copy1, factionModifier,
+        copy2, type, multiplier;
+};
+constexpr FactionBranchOffsets kFactionBranch[2] = {
+    {0x4E, 0xE5, 0xE9, 0x115, 0x11B, 0x122, 0x12C, 0x134, 0x13D, 0x171, 0x187},
+    {0x03, 0x9A, 0x9E, 0xCA, 0xD0, 0xD7, 0xE1, 0xE9, 0xF2, 0x126, 0x13C},
+};
+
+inline bool LocateFactionApproval(const Image& img, FactionApprovalLocations& out, std::string& error) {
+    uint8_t* f = FindOne(img, "CPopFactionDemandType::CalcApprovalEffect", kFactionApproval, error);
+    if (!f)
+        return false;
+    auto inCode = [&](const uint8_t* p, size_t n) {
+        for (const auto& s : img.code)
+            if (p >= s.begin && p < s.end && n <= static_cast<size_t>(s.end - p))
+                return true;
+        return false;
+    };
+    uint8_t* branch[2] = {f, RelTarget(f + 0x47, f + 0x4B)};
+    const Pattern elsePattern = Parse(kFactionApprovalElse);
+    if (!inCode(branch[1], elsePattern.size()) || !MatchAt(branch[1], elsePattern)) {
+        error = "CPopFactionDemandType::CalcApprovalEffect: its unfulfilled branch is not where its jz goes";
+        return false;
+    }
+    auto u32 = [](const uint8_t* p) { return *reinterpret_cast<const uint32_t*>(p); };
+    const uint8_t* copy = nullptr;
+    for (int i = 0; i < 2; ++i) {
+        const uint8_t* b = branch[i];
+        const FactionBranchOffsets& o = kFactionBranch[i];
+        auto rel = [&](size_t at) { return RelTarget(b + at, b + at + 4); };
+        out.approval[i] = u32(b + o.approval);
+        out.type[i] = static_cast<int32_t>(u32(b + o.type));
+        const uint32_t factionCountry = b[o.factionCountry], countryId = b[o.countryId];
+        const uint32_t countryModifier = u32(b + o.countryModifier), factionModifier = u32(b + o.factionModifier);
+        auto** countryDb = reinterpret_cast<uint8_t**>(rel(o.countryDb));
+        auto** nullCountry = reinterpret_cast<uint8_t**>(rel(o.nullCountry));
+        uint8_t* multiplier = rel(o.multiplier);
+        if (rel(o.copy1) != rel(o.copy2) || (copy && rel(o.copy1) != copy) ||
+            (i == 1 && (factionCountry != out.factionCountry || countryId != out.countryId ||
+                        countryModifier != out.countryModifier || factionModifier != out.factionModifier ||
+                        countryDb != out.countryDb || nullCountry != out.nullCountry || multiplier != out.multiplier))) {
+            error = "CPopFactionDemandType::CalcApprovalEffect: its two branches differ";
+            return false;
+        }
+        copy = rel(o.copy1);
+        out.factionCountry = factionCountry;
+        out.countryId = countryId;
+        out.countryModifier = countryModifier;
+        out.factionModifier = factionModifier;
+        out.countryDb = countryDb;
+        out.nullCountry = nullCountry;
+        out.multiplier = multiplier;
+    }
+    out.calcApproval = f;
+    out.isFulfilled = RelTarget(f + 0x30, f + 0x34);
+    const Pattern multiplierPattern = Parse(kFactionMultiplier);
+    if (!inCode(out.multiplier, multiplierPattern.size()) || !MatchAt(out.multiplier, multiplierPattern)) {
+        error = "CPopFactionDemandType::CalcApprovalEffect: its multiplier function is not the one reproduced";
+        return false;
+    }
+    out.typeTable = reinterpret_cast<uint8_t**>(RelTarget(out.multiplier + 0x6E, out.multiplier + 0x72));
+    // The ship modifier lookups read the same type table: a second witness for the global.
+    ShipModifierLocations ship;
+    std::string shipError;
+    if (LocateShipModifiers(img, ship, shipError) && ship.typeTable != out.typeTable) {
+        error = "CPopFactionDemandType::CalcApprovalEffect: its modifier type table is not the ship lookups'";
+        return false;
+    }
+    return true;
+}
+
 // --- Token strings (fast_token_rebuild) -----------------------------------------------------
 
 // The token strings' table: CStaticLexer::RebuildLookup and what it uses (re/load_time.md).
@@ -366,6 +610,42 @@ inline bool LocateDeferredRefs(const Image& img, DeferredRefLocations& out, std:
     out.entrySize = static_cast<size_t>(Disp32(p + 81));
     out.data = p[115];
     out.owner = p[120];
+    return true;
+}
+
+// --- Logger linear newlines (fast_log_newlines) ---------------------------------------------
+
+// The logger's line formatter converts every '\n' to "\r\n" with one std::string::replace each,
+// which is quadratic in message length (e.g. CModifier::LogDefinitions' 4 MB modifiers.log).
+struct LogNewlinesLocations {
+    uint8_t* loop = nullptr;          // start of the newline loop (patched with a 5-byte rel32 jump)
+    uint8_t* exit = nullptr;          // instruction right after the loop's closing jump
+    uint8_t* stringReplace = nullptr; // CString::Replace(CString*, pos, count, ptr, len)
+    uint8_t stringDisp = 0;           // disp8 in `lea rcx, [rsp + disp]` for the line's CString
+};
+
+// The newline loop in CLogger::FormatLine (0xA2 bytes): from `mov rbx, rdi; mov r13d, 1` to its
+// backward jump. +0x25 is `jb exit`, +0x93 is the CString stack disp8, +0x94 is `call CString::Replace`.
+constexpr char kLogNewlineLoop[] =
+    "48 8B DF 41 BD 01 00 00 00 0F 1F 00 48 8D 7C 24 50 48 83 7C 24 68 10 48 0F 43 7C 24 50 48 8B 4C 24 60 49 3B CD "
+    "72 7B 48 8D 41 FF 48 3B D8 77 72 48 8D 34 39 48 8D 0C 1F 4C 8B C6 4C 2B C1 BA 0A 00 00 00 E8 ?? ?? ?? ?? 48 85 C0 "
+    "48 8B D8 74 52 80 38 0A 75 04 33 C9 EB 05 1B C9 41 0B CD 85 C9 74 0E 48 FF C3 4C 8B C6 4C 2B C3 48 8B CB EB CE "
+    "48 2B DF 48 83 FB FF 74 29 48 C7 44 24 20 02 00 00 00 4C 8D 0D ?? ?? ?? ?? 4D 8B C5 48 8B D3 48 8D 4C 24 ?? "
+    "E8 ?? ?? ?? ?? 48 83 C3 02 E9 6A FF FF FF";
+
+inline bool LocateLogNewlines(const Image& img, LogNewlinesLocations& out, std::string& error) {
+    uint8_t* p = FindOne(img, "logger newline loop", kLogNewlineLoop, error);
+    if (!p)
+        return false;
+    constexpr size_t kLoopLen = 0xA2;
+    if (p[0x25] != 0x72 || p + 0x27 + static_cast<int8_t>(p[0x26]) != p + kLoopLen) {
+        error = "logger newline loop: exit branch does not match loop end";
+        return false;
+    }
+    out.loop = p;
+    out.exit = p + kLoopLen;
+    out.stringDisp = p[0x93];
+    out.stringReplace = RelTarget(p + 0x95, p + 0x99);
     return true;
 }
 

@@ -8,9 +8,11 @@
 // differ then see different checksums and cannot join each other. With none of those settings on
 // nothing is added, and the checksum is the game's own.
 //
-// The text is built from the ini: every key of [numeric_fixes], [ai_fixes] and [galaxy] with a value other
+// The text is built from the ini: every key of [numeric_fixes], [ai_fixes], [galaxy] and [gameplay] with a value other
 // than 0, sorted, except the keys known to change the display only. A key this file doesn't know
-// is counted, so a new fix is covered without a change here.
+// is counted, so a new fix is covered without a change here. [fleet_automation] enters as installed
+// (AddFleetAutomation), with its dig-site list as a hash; [gameplay] multiplicative_modifier_keys
+// as a hash when multiplicative_modifiers is installed (AddModifierCurve).
 //
 // In the exe (the same in the Steam and GOG builds, 4.5.2 and 4.5.3):
 //   CChecksum::SetupVersionObject(files, checksum) feeds every file, then the version name, to the
@@ -27,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "../core/ini.h"
 #include "../core/locate.h"
 
 namespace mpchecksum {
@@ -52,6 +55,30 @@ inline void AddScriptStorage(bool enabled, bool multiplayer, std::vector<Setting
         out.push_back({"script_storage", "multiplayer", std::to_string(kStorageProtocol)});
 }
 
+// [fleet_automation] as installed (off on builds without its code): the science ships' options, the
+// military fleets' automation with its power ratio, and a hash of the lists they read (dangerous
+// dig sites, country types per category, with what mods add).
+inline void AddFleetAutomation(bool science, bool military, bool army, int powerPercent, long listsHash,
+                               std::vector<Setting>& out) {
+    if (science)
+        out.push_back({"fleet_automation", "science_options", "1"});
+    if (military) {
+        out.push_back({"fleet_automation", "military", "1"});
+        out.push_back({"fleet_automation", "hostile_power_percent", std::to_string(powerPercent)});
+    }
+    if (army)
+        out.push_back({"fleet_automation", "army", "1"});
+    if (science || military || army)
+        out.push_back({"fleet_automation", "lists_hash", std::to_string(listsHash)});
+}
+
+// [gameplay] multiplicative_modifiers as installed: its key list is text, which the section's rule
+// (values other than 0) would skip, so it enters as a hash.
+inline void AddModifierCurve(bool on, long keysHash, std::vector<Setting>& out) {
+    if (on)
+        out.push_back({"gameplay", "multiplicative_modifier_keys_hash", std::to_string(keysHash)});
+}
+
 // The entries of one ini section as GetPrivateProfileSectionA returns them: "key=value\0...\0\0".
 inline void AddSection(const char* section, const char* entries, std::vector<Setting>& out) {
     auto trim = [](std::string s) {
@@ -75,7 +102,7 @@ inline void AddSection(const char* section, const char* entries, std::vector<Set
 }
 
 // The text for the settings, or "" when none of them changes the game's results. A value counts
-// as the number the installers read (GetPrivateProfileInt: leading digits, 0 otherwise). Of two
+// as the number the installers read (ini::ParseInt: sign, 0x hex or digits, 0 otherwise). Of two
 // entries with one key the first counts, as it does for Windows.
 inline std::string Fingerprint(const std::vector<Setting>& settings) {
     std::vector<std::string> on;
@@ -90,7 +117,8 @@ inline std::string Fingerprint(const std::vector<Setting>& settings) {
             display = display || name == d;
         if (display)
             continue;
-        long value = strtol(s.value.c_str(), nullptr, 10);
+        // Read as the installers read it (ini::File::GetInt): "0x1" and "\"1\"" are on.
+        long value = ini::ParseInt(s.value);
         if (value == 0)
             continue;
         on.push_back(name + "=" + std::to_string(value));

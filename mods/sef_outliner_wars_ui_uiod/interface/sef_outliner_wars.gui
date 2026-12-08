@@ -1,0 +1,103 @@
+# The outliner's Wars group (stellaris-engine-fixes [interface] outliner_wars) for UI Overhaul
+# Dynamic (workshop 1623423360; load this after it): its outliner's width and background, one line
+# per row. The DLL looks the children up by name: keep every one, even those it hides (icon,
+# progress_bar, upgrade_icon).
+@outliner_w = 295		# UI Overhaul Dynamic's interface/outliner.gui
+@outliner_w_3440 = 395
+@sef_row_h = 24
+
+guiTypes = {
+	containerWindowType = {
+		name = "sef_outliner_wars_entry_window"
+		size = { width = @outliner_w height = @sef_row_h }
+		if_scaled_resolution = {
+			min_width = 3440
+			size = { width = @outliner_w_3440 height = @sef_row_h }
+		}
+		clipping = yes
+
+		buttonType = {
+			name = "background"
+			quadTextureSprite = "GFX_ui_outliner_member_bg"
+			if_scaled_resolution = {
+				min_width = 3440
+				quadTextureSprite = "GFX_ui_outliner_member_bg_3440"
+			}
+			size = { x = @outliner_w y = @sef_row_h }
+			position = { x = 0 y = 0 }
+			clicksound = "click_outliner"
+			oversound = "no_sound"
+		}
+		# Shown by the DLL behind a war's title and a section's heading.
+		buttonType = {
+			name = "sef_war_header"
+			quadTextureSprite = "GFX_outliner_header_bg"
+			size = { x = @outliner_w y = @sef_row_h }
+			if_scaled_resolution = {
+				min_width = 3440
+				size = { x = @outliner_w_3440 y = @sef_row_h }
+			}
+			position = { x = 0 y = 0 }
+			alwaysTransparent = yes
+		}
+		buttonType = {
+			name = "sef_section_header"
+			quadTextureSprite = "GFX_dark_area_cut"
+			size = { x = @outliner_w y = @sef_row_h }
+			if_scaled_resolution = {
+				min_width = 3440
+				size = { x = @outliner_w_3440 y = @sef_row_h }
+			}
+			position = { x = 0 y = 0 }
+			alwaysTransparent = yes
+		}
+		instantTextBoxType = {
+			name = "name"
+			font = "font_text_14"
+			text = "0"
+			position = { x = 10 y = 0 }
+			maxWidth = 200
+			if_scaled_resolution = {
+				min_width = 3440
+				maxWidth = 300
+			}
+			maxHeight = @sef_row_h
+			fixedSize = yes
+			format = left
+			vertical_alignment = center
+			text_color_code = "E"
+			alwaysTransparent = yes
+		}
+		instantTextBoxType = {
+			name = "system"
+			font = "font_text_14"
+			text = ""
+			position = { x = -80 y = 0 }
+			orientation = upper_right
+			maxWidth = 70
+			maxHeight = @sef_row_h
+			fixedSize = yes
+			format = right
+			vertical_alignment = center
+			alwaysTransparent = yes
+		}
+		iconType = {
+			name = "icon"
+			spriteType = "GFX_starbase_outliner"
+			position = { x = 0 y = 0 }
+			alwaysTransparent = yes
+		}
+		iconType = {
+			name = "progress_bar"
+			spriteType = "GFX_outliner_shipyard_construction_progressbar_2"
+			position = { x = 0 y = 0 }
+			alwaysTransparent = yes
+		}
+		iconType = {
+			name = "upgrade_icon"
+			spriteType = "GFX_outliner_upgrade_icon"
+			position = { x = 0 y = 0 }
+			alwaysTransparent = yes
+		}
+	}
+}

@@ -91,6 +91,10 @@ int main() {
                   PanelLayout(kPanelPasteCode, g).x == PanelLayout(kPanelEdit, g).x &&
                   PanelLayout(kPanelPasteCode, g).y == PanelLayout(kPanelCopyCode, g).y,
               "share code row");
+        Check(PanelLayout(kPanelStop, g).x + PanelLayout(kPanelStop, g).w < PanelLayout(kPanelReserve, g).x &&
+                  PanelLayout(kPanelReserve, g).x + PanelLayout(kPanelReserve, g).w == g.width - kPanelMargin &&
+                  PanelLayout(kPanelReserve, g).y == PanelLayout(kPanelStop, g).y,
+              "stop and reserve buttons side by side");
     }
     Check(MakeGeometry(450, 871).rowText > MakeGeometry(360, 559).rowText, "wider rows fit more text");
     std::puts("starbasetemplates_panel_test: passed");

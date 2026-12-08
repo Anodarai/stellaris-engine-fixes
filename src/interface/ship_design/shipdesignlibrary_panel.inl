@@ -35,7 +35,8 @@ void DesignNotice(std::string text) {
 }
 
 void AcceptDesignNameImpl(const game::String* text) {
-    g_designDialogError.clear();
+    auto& dialogError = g_designTextDialog.error;
+    dialogError.clear();
     if (!text)
         return;
     const auto value = ReadField<game::String>(text);
@@ -43,7 +44,7 @@ void AcceptDesignNameImpl(const game::String* text) {
     if (!name.empty() && !CopyMemoryChecked(name.data(), value.data(), value.size))
         name.clear();
     if (!sdl::ValidName(name)) {
-        g_designDialogError = "Enter a name of 1-128 characters";
+        dialogError = "Enter a name of 1-128 characters";
         return;
     }
     auto design = g_designPending;
@@ -51,12 +52,12 @@ void AcceptDesignNameImpl(const game::String* text) {
     auto library = g_designLibrary;
     library[name] = design;
     if (library.size() > sdl::kMaxDesigns) {
-        g_designDialogError = "Design library is full";
+        dialogError = "Design library is full";
         return;
     }
     std::string error;
     if (!WriteDesignLibrary(library, error)) {
-        g_designDialogError = error;
+        dialogError = error;
         return;
     }
     const bool replaced = g_designLibrary.count(name) != 0;
@@ -71,28 +72,17 @@ void AcceptDesignName(void*, const game::String* text) {
     try {
         AcceptDesignNameImpl(text);
     } catch (...) {
-        g_designDialogError = "Could not read the name; cancel and retry";
+        g_designTextDialog.error = "Could not read the name; cancel and retry";
     }
 }
 
 void OpenDesignName(const sdl::Design& design) {
-    if (g_starbaseDialog || g_designDialog)
+    if (GuiAnyTextDialogOpen())
         return;
     static const TextDialogTarget target{AcceptDesignName};
-    TextDialogScratch callback;
-    auto title = uinavigation::Text("Save design to the library (all games; same name replaces)");
-    auto initial = uinavigation::Text(design.name);
-    auto* memory = reinterpret_cast<void* (*)(size_t)>(g_starbaseDialogUi.allocate)(g_starbaseDialogUi.dialogSize);
-    if (!memory)
-        return;
     g_designPending = design;
-    g_designDialogError.clear();
-    g_designDialog =
-        reinterpret_cast<uint8_t* (*)(void*, const game::String*, const game::String*, const void*)>(
-            g_starbaseDialogUi.dialogConstructor)(memory, &title, &initial,
-                                                  TextDialogArg(target, g_starbaseDialogUi.stdFunction, callback));
-    reinterpret_cast<int (*)(void*, void*)>(g_starbaseDialogUi.addUpdateable)(*g_starbaseDialogUi.idler,
-                                                                              g_designDialog);
+    GuiOpenTextDialog(g_designTextDialog, "Save design to the library (all games; same name replaces)", design.name,
+                      target);
 }
 
 // --- Panel -----------------------------------------------------------------------------------------
@@ -101,12 +91,12 @@ void DesignShowPanel(bool open) {
     p.open = open && p.built;
     if (!p.built)
         return;
-    StarbaseShowButton(g_designBackground.button, p.open);
+    GuiButtonShow(g_designBackground.button, p.open);
     for (int i = sdl::kSave; i < sdl::kRow0; ++i)
-        StarbaseShowButton(g_designControls[i].button, p.open);
+        GuiButtonShow(g_designControls[i].button, p.open);
     for (int i = 0; i < sdl::kMaxRows; ++i)
-        StarbaseShowButton(g_designControls[sdl::kRow0 + i].button,
-                           p.open && i < p.geometry.rows && !p.rows[i].empty());
+        GuiButtonShow(g_designControls[sdl::kRow0 + i].button,
+                      p.open && i < p.geometry.rows && !p.rows[i].empty());
 }
 
 void DesignRefresh() {
@@ -114,7 +104,7 @@ void DesignRefresh() {
     if (!p.built)
         return;
     auto* c = g_designControls;
-    StarbaseText(c[sdl::kToggle].button, p.open ? "Close Library" : "Design Library");
+    GuiButtonText(c[sdl::kToggle].button, p.open ? "Close Library" : "Design Library");
     if (!p.open) {
         DesignShowPanel(false);
         return;
@@ -128,18 +118,18 @@ void DesignRefresh() {
         const bool row = i < static_cast<int>(page.rows.size());
         p.rows[i] = row ? page.rows[i].name : std::string();
         if (row)
-            StarbaseText(c[sdl::kRow0 + i].button, (p.rowIndent ? "  " : "") + page.rows[i].label);
+            GuiButtonText(c[sdl::kRow0 + i].button, (p.rowIndent ? "  " : "") + page.rows[i].label);
     }
-    StarbaseText(c[sdl::kPage].button, page.pageLabel);
+    GuiButtonText(c[sdl::kPage].button, page.pageLabel);
     const auto now = GetTickCount64();
     if (p.deleteName != p.selected || now - p.deleteAt > 4000)
         p.deleteName.clear();
-    StarbaseText(c[sdl::kDelete].button, p.deleteName.empty() ? "Delete" : "Click again to delete");
+    GuiButtonText(c[sdl::kDelete].button, p.deleteName.empty() ? "Delete" : "Click again to delete");
     const bool notice = !p.notice.empty() && now - p.noticeAt < 6000;
-    StarbaseText(c[sdl::kStatus].button, sdl::Ellipsize(notice               ? p.notice
-                                                        : p.selected.empty() ? std::string("Save a design to start")
-                                                                             : "Selected: " + p.selected,
-                                                        p.geometry.statusText));
+    GuiButtonText(c[sdl::kStatus].button, sdl::Ellipsize(notice               ? p.notice
+                                                         : p.selected.empty() ? std::string("Save a design to start")
+                                                                              : "Selected: " + p.selected,
+                                                         p.geometry.statusText));
     DesignShowPanel(true);
 }
 
@@ -171,12 +161,12 @@ void DesignLoadSelected(uint8_t* designer) {
     }
 }
 
-void DesignClickImpl(StarbaseControl* control) {
+void DesignClickImpl(GuiControl* control) {
     using namespace uinavigation;
     auto& p = g_designPanel;
     auto* designer = control->view;
     if (!g_designLibOn || !p.built || !designer || designer != p.view ||
-        Field<uint8_t*>(designer, 0x78) != control->root || g_starbaseDialog || g_designDialog ||
+        Field<uint8_t*>(designer, 0x78) != control->root || GuiAnyTextDialogOpen() ||
         !Method<BoolMethod>(designer, 0x70)(designer))
         return;
     const int action = control->action;
@@ -229,7 +219,7 @@ void DesignClickImpl(StarbaseControl* control) {
     }
     DesignRefresh();
 }
-void DesignClickCpp(StarbaseControl* control) {
+void DesignClickCpp(GuiControl* control) {
     try {
         DesignClickImpl(control);
     } catch (const std::exception& e) {
@@ -239,14 +229,14 @@ void DesignClickCpp(StarbaseControl* control) {
         DesignOff("error in the ship designer");
     }
 }
-void DesignClick(StarbaseControl* control, const void*) {
+void DesignClick(GuiControl* control, const void*) {
     __try {
         DesignClickCpp(control);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         DesignOff("fault in the ship designer");
     }
 }
-const StarbaseControl::Callback kDesignObserver[] = {
-    StarbaseIgnore, DesignClick,    StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore,
-    StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore,
-    StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore, StarbaseIgnore};
+const GuiControl::Callback kDesignObserver[] = {
+    GuiControlIgnore, DesignClick,      GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore,
+    GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore,
+    GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore};

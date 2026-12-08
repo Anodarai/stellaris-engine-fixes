@@ -25,6 +25,11 @@ bool CommandValid(void*, void* tooltip) {
     Check(!tooltip);
     return allow;
 }
+bool CommandValidWithCost(void*, NativeResourceTable* cost, void* tooltip) {
+    Check(!tooltip && cost && cost->array && cost->array->values && cost->array->count == 4);
+    cost->array->values[2] = 20000000; // 200 alloys
+    return allow;
+}
 void* Construct(void* p, uint32_t country, void* base, const void* definition, int slot) {
     Check(country == 42 && base && definition);
     *static_cast<uintptr_t**>(p) = table;
@@ -67,5 +72,10 @@ int main() {
     Check(posted == 3 && allocated == 9 && destroyed == 9);
     Check(Submit(api, 42, &base, {Kind::Module, 256, "x"}, &definition, true) == Submission::Invalid);
     Check(allocated == 9);
+    // Cost-capturing overload
+    api.validWithCost = CommandValidWithCost;
+    int64_t costs[4] = {1, 1, 1, 1};
+    Check(Submit(api, 42, &base, {Kind::Upgrade, 0, "u"}, &definition, false, costs, 4) == Submission::Valid);
+    Check(costs[0] == 0 && costs[2] == 20000000 && allocated == 10 && destroyed == 10);
     std::puts("starbasetemplates_commands_test: passed");
 }

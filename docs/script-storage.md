@@ -3,7 +3,7 @@
 Script storage lets Paradox-script mods keep numeric values and recorded effects outside the
 game's save files. Mods access it through `log = "@sef:..."` effects and triggers, with a
 shared store for data used across campaigns and a separate store associated with each save.
-The [README](../README.md#included-mods) describes included mods that use this facility, while
+The [detailed guide](DETAILS.md#optional-launcher-mods) describes included mods that use this facility, while
 [Configuration](configuration.md) covers its settings.
 
 `[script_storage] enabled=1` enables the facility, but a mod must issue storage commands before

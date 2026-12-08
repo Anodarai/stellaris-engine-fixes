@@ -292,6 +292,7 @@ inline bool WriteJump(uint8_t* target, void* to) {
     DWORD old;
     if (!VirtualProtect(target, sizeof(patch), PAGE_EXECUTE_READWRITE, &old))
         return false;
+    locate::RecordPatch(target, patch, sizeof(patch));
     memcpy(target, patch, sizeof(patch));
     VirtualProtect(target, sizeof(patch), old, &old);
     FlushInstructionCache(GetCurrentProcess(), target, sizeof(patch));

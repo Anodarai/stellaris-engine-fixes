@@ -1,0 +1,97 @@
+# The fleet automation settings' options panel (stellaris-engine-fixes [fleet_automation]). The DLL
+# creates both windows inside the game's fleet_automation_settings_container: the cog in its top
+# right corner, and the panel to its right, which the cog opens and closes. The detail toggles
+# (science ships' anomaly and dig-site options, which hostiles military fleets clear, army fleets'
+# splitting) go into the panel's automation_list; without these two types they stay in the
+# settings' own list. The DLL looks up automation_list, sef_close, sef_apply_all and sef_cog by
+# name. sef_apply_all does what the Automate button does with shift and ctrl held: the settings
+# become the default for this ship type and go to every ship of this type.
+guiTypes = {
+	containerWindowType = {
+		name = "sef_fleet_automation_cog"
+		size = { width = 22 height = 22 }
+		position = { x = -35 y = 60 }
+		orientation = upper_right
+
+		buttonType = {
+			name = "sef_cog"
+			quadTextureSprite = "GFX_outliner_sector_settings"
+			position = { x = 0 y = 0 }
+			scale = 0.4
+			pdx_tooltip = "sef_automation_options"
+			pdx_tooltip_delayed = "sef_automation_options_desc"
+			clicksound = "interface"
+		}
+	}
+
+	containerWindowType = {
+		name = "sef_fleet_automation_options"
+		size = { width = 280 height = 420 }
+		position = { x = 4 y = 0 }
+		orientation = upper_right
+		moveable = no
+		clipping = no
+
+		background = {
+			name = "bg"
+			quadTextureSprite = "GFX_plain_bg_tile"
+		}
+
+		instantTextBoxType = {
+			name = "title"
+			font = "malgun_goth_24"
+			text = "sef_automation_options"
+			position = { x = 15 y = 5 }
+			maxWidth = 220
+			maxHeight = 30
+			format = LEFT
+			text_color_code = "H"
+		}
+
+		iconType = {
+			name = "title_line"
+			quadTextureSprite = "GFX_line_short"
+			position = { x = 6 y = 21 }
+		}
+
+		smoothListboxType = {
+			name = "automation_list"
+			position = { x = 15 y = 52 }
+			size = { x = 250 y = 300 }
+			scrollbarType = "standardlistbox_slider"
+			borderSize = { x = 0 y = 0 }
+			orientation = "UPPER_LEFT"
+			spacing = 2
+		}
+
+		containerWindowType = {
+			name = "automation_frame"
+			position = { x = 11 y = 44 }
+			size = { width = 258 height = 314 }
+			background = {
+				name = "frame"
+				quadTextureSprite = "GFX_set_focus_frame"
+				alwaysTransparent = yes
+			}
+		}
+
+		buttonType = {
+			name = "sef_apply_all"
+			position = { x = 82 y = 370 }
+			spriteType = "GFX_standard_button_116_34"
+			buttonFont = "cg_16b"
+			text = "sef_automation_apply_all"
+			font = "cg_16b"
+			pdx_tooltip = "sef_automation_apply_all_desc"
+		}
+
+		buttonType = {
+			name = "sef_close"
+			position = { x = -45 y = 5 }
+			orientation = "UPPER_RIGHT"
+			spriteType = "GFX_close_square"
+			pdx_tooltip = "CLOSE_TITLE"
+			clicksound = "back_click"
+		}
+	}
+}

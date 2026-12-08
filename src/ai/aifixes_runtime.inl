@@ -84,8 +84,11 @@ void InstallAiFixes(HMODULE self, const locate::Image& img) {
     int constructor = AiIni(self, "constructor_idle_days");
     bool blacklist = AiIni(self, "survey_blacklist_monthly") != 0;
     bool fleetWalk = AiIni(self, "unassigned_fleets_all") != 0;
+    bool queued = AiIni(self, "navy_count_queued_new_ships") != 0;
+    bool sections = AiIni(self, "ai_design_random_sections") != 0;
     if (!plan && !opportunist && !distance && !warGuard && !bossThreat && truce <= 0 && !expansion && !schedule &&
-        !random && !skip && colonizer <= 0 && constructor <= 0 && !blacklist && !fleetWalk) {
+        !random && !skip && colonizer <= 0 && constructor <= 0 && !blacklist && !fleetWalk && !queued &&
+        !sections) {
         Log(LogLevel::Info, "ai_fixes", "all off ([ai_fixes] in stellaris-engine-fixes.ini)");
         return;
     }
@@ -120,6 +123,10 @@ void InstallAiFixes(HMODULE self, const locate::Image& img) {
         InstallTruceFix(truce);
     if (expansion && find("expansion lists", locate::LocateExpansionRefresh))
         InstallExpansionFix();
+    if (queued && find("queued ships", locate::LocateQueuedShips))
+        InstallQueuedShipsFix();
+    if (sections && find("design sections", locate::LocateDesignSections))
+        InstallDesignSectionsFix();
     if ((schedule || random) && find("schedule", locate::LocateAiSchedule))
         InstallAiSchedule(schedule, random);
     if (random && find("random", locate::LocateSavedRandom))

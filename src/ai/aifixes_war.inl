@@ -197,7 +197,7 @@ void InstallAiWarGuard(const locate::Image& img) {
 
     auto refresh = g_aiWarGuard.refresh;
     const auto code = aiwarguard::RefreshStub(g_aiWarGuard, refresh + aiwarguard::kRefreshStolen);
-    auto stub = VirtualAlloc(nullptr, code.size(), MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    auto stub = AllocFar(code.size());
     if (!stub) {
         Log(LogLevel::Error, "ai_war_plan", "cannot allocate refresh stub; off");
         return;
@@ -210,16 +210,13 @@ void InstallAiWarGuard(const locate::Image& img) {
     Code patch;
     patch.JumpTo(stub).Put({0x90});
     if (!WriteCode(refresh, patch.bytes, patch.n)) {
-        VirtualFree(stub, 0, MEM_RELEASE);
         Log(LogLevel::Error, "ai_war_plan", "cannot install refresh; off");
         return;
     }
     g_origWarScore = reinterpret_cast<WarScoreFn>(
         InstallJumpHook(g_aiWarGuard.score, aiwarguard::kScoreStolen, reinterpret_cast<void*>(&WarPlanScoreHook)));
     if (!g_origWarScore) {
-        if (WriteCode(refresh, original, sizeof(original)))
-            VirtualFree(stub, 0, MEM_RELEASE);
-        else
+        if (!WriteCode(refresh, original, sizeof(original)))
             Log(LogLevel::Error, "ai_war_plan", "could not restore the refresh patch");
         Log(LogLevel::Error, "ai_war_plan", "cannot install war score hook; off");
         return;

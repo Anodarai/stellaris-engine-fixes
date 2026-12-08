@@ -38,13 +38,24 @@ int UnitTests() {
     CreateDirectoryW(root.c_str(), nullptr);
     CreateDirectoryW((root + L"Sub").c_str(), nullptr);
     Touch(root + L"Sub\\File.TXT");
+    Touch(root + L"Sub\\caf\u00e9.txt");
 
     pathcache::Cache c;
     c.AddRoot(root.c_str());
-    auto q = [&](const std::wstring& rel) { return c.Query((root + rel).c_str()); };
-    Expect(L"existing file", q(L"Sub\\File.TXT"), Answer::Unknown);
-    Expect(L"other case", q(L"sub\\file.txt"), Answer::Unknown);
-    Expect(L"forward slashes", q(L"sub/file.txt"), Answer::Unknown);
+    auto q = [&](const std::wstring& rel, WIN32_FILE_ATTRIBUTE_DATA* d = nullptr) {
+        return c.Query((root + rel).c_str(), d);
+    };
+    WIN32_FILE_ATTRIBUTE_DATA cachedAttr{}, realAttr{};
+    Expect(L"existing file", q(L"Sub\\File.TXT", &cachedAttr), Answer::Present);
+    if (!GetFileAttributesExW((root + L"Sub\\File.TXT").c_str(), GetFileExInfoStandard, &realAttr) ||
+        cachedAttr.dwFileAttributes != realAttr.dwFileAttributes || cachedAttr.nFileSizeHigh != realAttr.nFileSizeHigh ||
+        cachedAttr.nFileSizeLow != realAttr.nFileSizeLow ||
+        CompareFileTime(&cachedAttr.ftLastWriteTime, &realAttr.ftLastWriteTime) != 0) {
+        wprintf(L"FAIL existing file attributes mismatch\n");
+        ++g_failures;
+    }
+    Expect(L"other case", q(L"sub\\file.txt"), Answer::Present);
+    Expect(L"forward slashes", q(L"sub/file.txt"), Answer::Present);
     Expect(L"missing file", q(L"Sub\\Nope.txt"), Answer::MissingFile);
     Expect(L"missing folder", q(L"Nope\\file.txt"), Answer::MissingPath);
     Expect(L"missing deep", q(L"Nope\\a\\b\\c.txt"), Answer::MissingPath);
@@ -56,8 +67,10 @@ int UnitTests() {
     Expect(L"short name", q(L"Sub\\FILE~1.TXT"), Answer::Unknown);
     Expect(L"stream", q(L"Sub\\File.TXT:x"), Answer::Unknown);
     Expect(L"wildcard", q(L"Sub\\*"), Answer::Unknown);
-    Expect(L"non-ASCII", q(L"Sub\\caf\u00e9.txt"), Answer::Unknown);
+    Expect(L"non-ASCII present", q(L"Sub\\caf\u00e9.txt"), Answer::Present);
+    Expect(L"non-ASCII missing", q(L"Sub\\na\u00efve.txt"), Answer::Unknown);
     Expect(L"folder itself", q(L"Sub\\"), Answer::Unknown);
+    Expect(L"folder no slash", q(L"Sub"), Answer::Unknown);
     Expect(L"outside the root", c.Query(L"C:\\Windows\\no_such_file_here"), Answer::Unknown);
     Expect(L"relative", c.Query(L"Sub\\Nope.txt"), Answer::Unknown);
     Expect(L"UNC", c.Query(L"\\\\?\\C:\\Windows\\x"), Answer::Unknown);
@@ -66,11 +79,22 @@ int UnitTests() {
     Expect(L"before create", q(L"Sub\\New.txt"), Answer::MissingFile);
     c.Invalidate((root + L"Sub\\New.txt").c_str());
     Touch(root + L"Sub\\New.txt");
-    Expect(L"after create", q(L"Sub\\New.txt"), Answer::Unknown);
+    Expect(L"after create", q(L"Sub\\New.txt"), Answer::Present);
     DeleteFileW((root + L"Sub\\New.txt").c_str());
     c.Invalidate((root + L"Sub\\New.txt").c_str());
     Expect(L"after delete", q(L"Sub\\New.txt"), Answer::MissingFile);
 
+    // Directory op drops all cached listings under the root.
+    CreateDirectoryW((root + L"Sub2").c_str(), nullptr);
+    c.DropIfUnderRoot((root + L"Sub2").c_str());
+    Touch(root + L"Sub2\\A.txt");
+    Expect(L"before drop", q(L"Sub2\\A.txt"), Answer::Present);
+    DeleteFileW((root + L"Sub2\\A.txt").c_str());
+    RemoveDirectoryW((root + L"Sub2").c_str());
+    c.DropIfUnderRoot((root + L"Sub2").c_str());
+    Expect(L"after drop", q(L"Sub2\\A.txt"), Answer::MissingPath);
+
+    DeleteFileW((root + L"Sub\\caf\u00e9.txt").c_str());
     DeleteFileW((root + L"Sub\\File.TXT").c_str());
     RemoveDirectoryW((root + L"Sub").c_str());
     RemoveDirectoryW(root.c_str());
@@ -167,7 +191,7 @@ int Replay(int argc, wchar_t** argv) {
     size_t wrong = 0, wrongCode = 0, shown = 0;
     for (const Lookup& l : all) {
         Answer a = c.Query(l.path.c_str());
-        if (a == Answer::Unknown)
+        if (a == Answer::Unknown || a == Answer::Present)
             continue;
         DWORD real = Real(l);
         bool ok = real != 0;

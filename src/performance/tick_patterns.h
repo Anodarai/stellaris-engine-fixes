@@ -4,6 +4,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 #include "../core/locate.h"
@@ -110,6 +111,119 @@ constexpr char kRenderBetweenCommands[] =
     "40 53 48 83 EC 20 80 B9 A0 00 00 00 00 48 8B D9 74 ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9 74 ?? 80 B9 ?? ?? ?? ?? 00 "
     "75 ?? F2 0F 10 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 ?? 80 3D ?? ?? ?? ?? 00 74 ?? 83 3D ?? ?? ?? ?? 01";
 
+// The calls inside CGameState::HandleTurnTick that run the simulation's phases, for the frame gap
+// timeline of [diagnostics] frame_probe. Each of MicroUpdate, DailyUpdate, MonthlyUpdate and
+// YearlyUpdate (one argument, the game state in rsi) sits between two calls to
+// std::chrono::steady_clock::now; ProcessAI runs on tick 4, right before the first
+// RenderFrameIfNeeded after MicroUpdate. Steam 4.6.1 HandleTurnTick 2ed5d0: micro 2ed9be, AI 2eda25,
+// daily 2edafc, monthly 2edbe9, yearly 2edc9c.
+struct TickPhaseCalls {
+    uint8_t* micro = nullptr; // E8 call sites
+    uint8_t* ai = nullptr;
+    uint8_t* daily = nullptr;
+    uint8_t* monthly = nullptr;
+    uint8_t* yearly = nullptr;
+    uint8_t* renderIfNeeded = nullptr; // CGameState::RenderFrameIfNeeded(state, bool), called after ProcessAI
+};
+
+constexpr size_t kTurnTickSize = 0x1400; // the 4.6.1 function is 0xb5f bytes
+//   +0 call now  +5 mov rcx,rsi  +8 call phase  +13 lea rcx,[...]  then call now
+constexpr char kTickPhaseCall[] = "E8 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 48 8D";
+//   +0 jnz  +2 mov rcx,rsi  +5 call ProcessAI  +10 xor edx,edx  +12 mov rcx,rsi  +15 call RenderFrameIfNeeded
+constexpr char kTickProcessAI[] = "75 ?? 48 8B CE E8 ?? ?? ?? ?? 33 D2 48 8B CE E8";
+
+inline bool LocateTickPhases(const TickLocations& ticks, TickPhaseCalls& out, std::string& error) {
+    uint8_t* begin = ticks.turnTick;
+    auto hits = FindAll(begin, begin + kTurnTickSize, Parse(kTickPhaseCall), 8);
+    uint8_t* calls[4] = {};
+    uint8_t* now = nullptr;
+    size_t found = 0;
+    for (uint8_t* p : hits) {
+        uint8_t* first = RelTarget(p + 1, p + 5);
+        // After the phase: lea rcx,[rsp+disp8] (5 bytes) or lea rcx,[rbp+disp32] (7 bytes), then call now.
+        uint8_t* lea = p + 13;
+        uint8_t* next = lea[2] == 0x4C ? lea + 5 : lea[2] == 0x8D ? lea + 7 : nullptr;
+        if (!next || next[0] != 0xE8 || RelTarget(next + 1, next + 5) != first)
+            continue;
+        if (now && first != now) {
+            error = "HandleTurnTick: the phase calls are timed by different functions";
+            return false;
+        }
+        now = first;
+        if (found < 4)
+            calls[found] = p + 8;
+        ++found;
+    }
+    if (found != 4) {
+        error = "HandleTurnTick: expected 4 timed phase calls, found " + std::to_string(found);
+        return false;
+    }
+    auto ai = FindAll(calls[0], calls[1], Parse(kTickProcessAI), 2);
+    if (ai.size() != 1) {
+        error = "HandleTurnTick: ProcessAI call not found once after MicroUpdate";
+        return false;
+    }
+    // RenderFrameIfNeeded ends in a call or jump to RenderFrame.
+    const uint8_t* ifNeeded = RelTarget(ai[0] + 16, ai[0] + 20);
+    bool rendersFrame = false;
+    for (const uint8_t* q = ifNeeded; q < ifNeeded + 0x40 && !rendersFrame; ++q)
+        rendersFrame = (*q == 0xE8 || *q == 0xE9) && RelTarget(q + 1, q + 5) == ticks.renderFrame;
+    if (!rendersFrame) {
+        error = "HandleTurnTick: the call after ProcessAI is not RenderFrameIfNeeded";
+        return false;
+    }
+    out = {calls[0], ai[0] + 5, calls[1], calls[2], calls[3], const_cast<uint8_t*>(ifNeeded)};
+    return true;
+}
+
+// MicroUpdate's serial loop over fleets ([speed] smooth_fleet_loop, re/smooth_ui_461.md). For each
+// fleet in combat it calls CTargeting::BuildPotentialTargetsData(&participants, fleet) (its
+// parallel-for fills a local array and joins before returning), otherwise it builds empty
+// participants; both branches join at CFleet::MicroUpdateSerial(fleet, &participants), then the
+// result goes into MicroUpdate's private CombatParticipantsPerFleet map. The loop has no frame
+// checkpoint: 50-100 ms per micro tick on the slow 2450 save during wars. Steam 4.6.1:
+// BuildPotentialTargetsData call 2eefb8, MicroUpdateSerial call 2ef078.
+//   +0 lea rcx,[rsp+P]  +5 call BuildPotentialTargetsData  +10 jmp join (rel32)
+constexpr char kMicroTargetsCall[] = "48 8D 4C 24 ?? E8 ?? ?? ?? ?? E9";
+//   at the join, within a few bytes: +0 lea rdx,[rsp+P]  +5 mov rcx,fleet  +8 call MicroUpdateSerial
+constexpr char kMicroFleetSerialCall[] = "48 8D 54 24 ?? 48 8B ?? E8";
+
+struct FleetLoopCall {
+    uint8_t* microUpdate = nullptr;
+    uint8_t* targetsCall = nullptr; // E8 BuildPotentialTargetsData
+    uint8_t* serialCall = nullptr;  // E8 CFleet::MicroUpdateSerial
+};
+
+inline bool LocateFleetLoop(const Image& img, const TickPhaseCalls& phases, FleetLoopCall& out, std::string& error) {
+    uint8_t* micro = RelTarget(phases.micro + 1, phases.micro + 5);
+    uint8_t* end = nullptr;
+    for (uint8_t* p = micro; p < micro + 0x4000 && !end; p += 0x10)
+        if (FunctionStart(img, p, true) != micro)
+            end = p;
+    if (!end) {
+        error = "MicroUpdate: no end found";
+        return false;
+    }
+    uint8_t* found = nullptr;
+    size_t count = 0;
+    for (uint8_t* hit : FindAll(micro, end, Parse(kMicroTargetsCall), 16)) {
+        uint8_t* join = RelTarget(hit + 11, hit + 15);
+        if (join < hit || join > hit + 0x200)
+            continue;
+        auto serial = FindAll(join, join + 16, Parse(kMicroFleetSerialCall), 2);
+        if (serial.size() != 1 || serial[0][4] != hit[4]) // the same participants on the stack
+            continue;
+        found = hit;
+        out = {micro, hit + 5, serial[0] + 8};
+        ++count;
+    }
+    if (count != 1 || !found) {
+        error = "MicroUpdate: expected one targeting call joined by MicroUpdateSerial, found " + std::to_string(count);
+        return false;
+    }
+    return true;
+}
+
 struct BenchControls {
     uint8_t* setSpeed = nullptr;
     uint8_t* setPaused = nullptr;
@@ -178,6 +292,59 @@ inline uint8_t* LocateGamestateDump(const Image& img, std::string& error) {
         return nullptr;
     }
     return dump;
+}
+
+// The one NUL-delimited copy of `text` in a data section, or null.
+inline const uint8_t* FindDataString(const Image& img, const char* text, size_t* count) {
+    const size_t n = strlen(text) + 1; // with its NUL
+    const uint8_t* found = nullptr;
+    *count = 0;
+    for (const Section& s : img.data) {
+        for (const uint8_t* p = s.begin + 1; p + n <= s.end; ++p) {
+            if (*p == static_cast<uint8_t>(text[0]) && p[-1] == 0 && memcmp(p, text, n) == 0) {
+                found = p;
+                ++*count;
+            }
+        }
+    }
+    return found;
+}
+
+// OnExecute_ScriptProfiler(SResult* out, const CPdxArray<CString>& args), the console's script_profiler:
+// toggles g_ScriptProfiler; turning it off writes logs/script_profiling.log and script_profiling_summary.log
+// (UpdateProfilerVisualizationTrees). Found through the console's command table, whose entries hold the
+// name at +0x00 and the handler at +0x30 (GOG 4.5.2 `1427fb670`), and checked by the handler building
+// its "Script Profiler started" reply from that string.
+inline uint8_t* LocateScriptProfiler(const Image& img, std::string& error) {
+    size_t names = 0, replies = 0, slots = 0;
+    const uint8_t* name = FindDataString(img, "script_profiler", &names);
+    const uint8_t* reply = FindDataString(img, "Script Profiler started, use script_profiler command again to dump results.",
+                                          &replies);
+    if (names != 1 || replies != 1) {
+        error = "OnExecute_ScriptProfiler: the command's strings are missing or repeated";
+        return nullptr;
+    }
+    const uintptr_t* slot = FindPointer(img, name, &slots);
+    if (slots != 1) {
+        error = "OnExecute_ScriptProfiler: no single command table entry";
+        return nullptr;
+    }
+    const uintptr_t handler = slot[6] - img.pointerBase;
+    uint8_t* fn = img.base + handler;
+    bool inCode = false;
+    for (const Section& s : img.code)
+        inCode |= fn >= s.begin && fn + 0x300 <= s.end;
+    if (!inCode) {
+        error = "OnExecute_ScriptProfiler: the table's handler is not code";
+        return nullptr;
+    }
+    for (int i = 0; i + 4 <= 0x300; ++i) { // a rip-relative load of the reply (the function is 0x264 bytes)
+        const uint8_t* target = RelTarget(fn + i, fn + i + 4);
+        if (target >= reply && target < reply + 16)
+            return fn;
+    }
+    error = "OnExecute_ScriptProfiler: the handler does not build the expected reply";
+    return nullptr;
 }
 
 // The speed setter reads the pause flag and reads/writes the same speed field as CheckTick.

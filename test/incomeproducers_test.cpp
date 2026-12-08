@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
     incomeatomic::Locations tables;
     std::string error;
     if (!incomeatomic::Locate(image, tables, error) ||
-        !incomeproducers::Locate(image, l, pass, tables.borealis, error)) {
+        !incomeproducers::Locate(image, l, pass, tables, error)) {
         puts(error.c_str());
         return 1;
     }

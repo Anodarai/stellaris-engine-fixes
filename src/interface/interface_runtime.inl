@@ -59,6 +59,8 @@ std::unordered_map<void*, TradeRowLabels> g_tradeLabels;
 uint8_t* g_marketTradeView = nullptr;
 using TradeInputFn = void (*)(void*, uint8_t*, void*);
 using MarketAmountClickFn = void (*)(uint8_t*, void*);
+TradeUiAction g_origTradeDialogAccept = nullptr;
+TradeUiDestroy g_origTradeDialogDestroy = nullptr;
 TradeInputFn g_tradeTextInput = nullptr;
 TradeInputFn g_tradeSpriteInput = nullptr;
 MarketAmountClickFn g_marketAmountClick = nullptr;
@@ -206,7 +208,7 @@ void FinishTradeDialog(uint8_t* dialog, bool finished) {
 }
 
 void TradeDialogAcceptHook(uint8_t* dialog) {
-    reinterpret_cast<TradeUiAction>(g_tradeUi.dialogAccept)(dialog);
+    g_origTradeDialogAccept(dialog);
     if (dialog == g_tradeEdit.dialog && g_tradeEdit.invalid) {
         g_tradeEdit.invalid = false;
         FinishTradeDialog(dialog, false);
@@ -220,7 +222,7 @@ void TradeDialogAcceptHook(uint8_t* dialog) {
 void* TradeDialogDestroyHook(void* dialog, unsigned flags) {
     if (dialog == g_tradeEdit.dialog)
         g_tradeEdit = {};
-    return reinterpret_cast<TradeUiDestroy>(g_tradeUi.dialogDestroy)(dialog, flags);
+    return g_origTradeDialogDestroy(dialog, flags);
 }
 
 void CancelTradeAmountEdit(void* row) {
@@ -444,14 +446,20 @@ void InstallTradeAmount(HMODULE self, const locate::Image& img) {
         Log(LogLevel::Error, "trade_amount", "%s", error.c_str());
         return;
     }
-    if (!SwapVtableSlot(g_tradeUi.dialogAcceptSlot, g_tradeUi.dialogAccept,
-                        reinterpret_cast<void*>(&TradeDialogAcceptHook)) ||
-        !SwapVtableSlot(g_tradeUi.dialogDestroySlot, g_tradeUi.dialogDestroy,
-                        reinterpret_cast<void*>(&TradeDialogDestroyHook)) ||
+    const uint32_t gid = g_hooks.BeginGroup("trade_amount");
+    if (!RegisterVtableHook("trade_amount", g_tradeUi.dialogAcceptSlot, g_tradeUi.dialogAccept,
+                            reinterpret_cast<void*>(&TradeDialogAcceptHook),
+                            reinterpret_cast<void**>(&g_origTradeDialogAccept), hooks::Role::Around,
+                            hooks::kFlagNone, 0, gid) ||
+        !RegisterVtableHook("trade_amount", g_tradeUi.dialogDestroySlot, g_tradeUi.dialogDestroy,
+                            reinterpret_cast<void*>(&TradeDialogDestroyHook),
+                            reinterpret_cast<void**>(&g_origTradeDialogDestroy), hooks::Role::Around,
+                            hooks::kFlagNone, 0, gid) ||
         !SwapVtableSlot(g_tradeUi.rowClearSlot, g_tradeUi.rowClear, reinterpret_cast<void*>(&TradeRowClearHook)) ||
         !SwapVtableSlot(g_tradeUi.rowDestroySlot, g_tradeUi.rowDestroy,
                         reinterpret_cast<void*>(&TradeRowDestroyHook)) ||
         !RedirectCall(g_tradeUi.call, reinterpret_cast<const void*>(&ChangeTradeAmountHook))) {
+        g_hooks.AbortGroup(gid);
         Log(LogLevel::Error, "trade_amount", "could not install the native text dialog hooks");
         return;
     }

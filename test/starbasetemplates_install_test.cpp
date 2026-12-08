@@ -2,6 +2,17 @@
 #define SEF_PROXY_WINMM
 #include "../src/dllmain.cpp"
 
+namespace {
+struct InstallCase {
+    const char* name;
+    bool otherUi;
+    bool templates;
+    bool autoUpgrade;
+    bool reinforce;
+    bool designLib;
+};
+} // namespace
+
 int main(int argc, char** argv) {
     if (argc != 2)
         return 2;
@@ -16,7 +27,15 @@ int main(int argc, char** argv) {
     int failures = 0;
     InitializeCriticalSection(&g_logLock);
     g_log = stdout;
-    for (int otherUi : {0, 1}) {
+
+    const InstallCase cases[] = {
+        {"all features, other UI off", false, true, true, true, true},
+        {"all features, other UI on", true, true, true, true, true},
+        {"ship design library without starbase_templates", false, false, false, false, true},
+        {"auto-upgrade + reinforce without starbase_templates", false, false, true, true, false},
+    };
+
+    for (const InstallCase& tc : cases) {
         auto* base = static_cast<uint8_t*>(
             VirtualAlloc(nullptr, sourceNt->OptionalHeader.SizeOfImage, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
         if (!base)
@@ -43,18 +62,27 @@ int main(int argc, char** argv) {
         g_base = reinterpret_cast<uintptr_t>(base);
         const auto image = locate::Describe(base);
         for (auto key : {"view_navigation", "trade_amount_entry", "planet_queue_first"})
-            if (!WritePrivateProfileStringA("interface", key, otherUi ? "1" : "0", ini.c_str()))
+            if (!WritePrivateProfileStringA("interface", key, tc.otherUi ? "1" : "0", ini.c_str()))
                 return 2;
-        if (!WritePrivateProfileStringA("interface", "starbase_templates", "1", ini.c_str()))
+        if (!WritePrivateProfileStringA("interface", "starbase_templates", tc.templates ? "1" : "0", ini.c_str()) ||
+            !WritePrivateProfileStringA("interface", "starbase_autoupgrade", tc.autoUpgrade ? "1" : "0", ini.c_str()) ||
+            !WritePrivateProfileStringA("interface", "shipyard_reinforce_toggle", tc.reinforce ? "1" : "0",
+                                        ini.c_str()) ||
+            !WritePrivateProfileStringA("interface", "ship_design_library", tc.designLib ? "1" : "0", ini.c_str()))
             return 2;
+        ReloadIni(self);
+
+        ResetGuiHelpers();
         g_navigation = {};
         g_origNavigationReload = nullptr;
         g_tradeUi = {};
         g_tradeControls = {};
         g_tradeControlsReady = false;
         g_starbaseTemplatesOn = false;
+        g_starbaseReserveOn = false;
+        g_autoUpgradeOn = false;
+        g_reinforceOn = false;
         g_starbaseTemplateReader = {};
-        g_starbaseDialogUi = {};
         g_uiPostCommand = nullptr;
         // Presence prerequisites are supplied; save callback behavior has its own runtime harness.
         g_storeOn = true;
@@ -68,20 +96,21 @@ int main(int argc, char** argv) {
         InstallTradeAmount(self, image);
         g_sideShowForSlot = nullptr;
         g_sideHide = nullptr;
-        g_textChange = nullptr;
-        g_buttonMoveTo = nullptr;
-        g_windowGetSize = nullptr;
+        g_starbaseViewUpdate = nullptr;
         g_waystationViewUpdate = nullptr;
         g_starbaseIcons = {};
+        g_buttonSetAlpha = nullptr;
+        g_buttonSetModulate = nullptr;
         g_bench = {};
         g_platformUpgrade = {};
+        g_reinforce = {};
+        g_calcBuildLocations = nullptr;
         std::string ticksError;
         if (!locate::LocateTicks(image, g_bench, ticksError)) {
             printf("ticks: %s\n", ticksError.c_str());
             return 2;
         }
         InstallStarbaseTemplates(self, image);
-        // The ship design library builds on the starbase templates' buttons and name dialog.
         g_designLibOn = false;
         g_designLib = {};
         g_designLibrary.clear();
@@ -96,30 +125,60 @@ int main(int argc, char** argv) {
         const bool designLocated = shipdesignlibrary::Locate(image, designProbe, designError);
         InstallShipDesignLibrary(self, image);
         InstallUiCommandShortcuts(self, image);
-        const bool valid =
-            g_starbaseTemplatesOn && g_starbaseViewUpdate && g_waystationViewUpdate && g_origNavigationReload &&
-            g_sideShowForSlot && g_sideHide && g_textChange && g_buttonMoveTo && g_windowGetSize &&
-            g_starbaseIcons.apply && g_autoUpgradeOn && g_platformUpgrade.vtable && g_reinforceOn &&
-            g_calcBuildLocations && g_reinforce.shipsQueueRef &&
-            *g_starbaseDialogUi.dialogAcceptSlot == reinterpret_cast<uintptr_t>(&StarbaseDialogAcceptHook) &&
-            *g_starbaseDialogUi.dialogDestroySlot == reinterpret_cast<uintptr_t>(&StarbaseDialogDestroyHook) &&
-            // The design library must install exactly where its own locator succeeds (not yet on 4.6.0).
-            (designLocated ? g_designLibOn && g_designLib.loadDesign && g_designLib.popupOk && g_designLib.templates
-                           : !g_designLibOn) &&
-            (!otherUi || g_uiPostCommand);
-        if (!designLocated)
+        const bool rxOk = FinalizeExecutableMemory();
+
+        const bool expectDialog = tc.templates || (tc.designLib && designLocated);
+        const bool dialogHooked =
+            !expectDialog ||
+            (g_guiDialogReady &&
+             *g_guiDialogUi.dialogAcceptSlot == reinterpret_cast<uintptr_t>(&GuiDialogAcceptHook) &&
+             *g_guiDialogUi.dialogDestroySlot == reinterpret_cast<uintptr_t>(&GuiDialogDestroyHook));
+        const bool templatesOk =
+            tc.templates ? (g_starbaseTemplatesOn && g_starbaseReserveOn && g_starbaseTemplateReader.reserveLocated &&
+                            g_starbaseViewUpdate && g_waystationViewUpdate &&
+                            g_sideShowForSlot && g_sideHide && g_guiTextChange && g_guiButtonMoveTo &&
+                            g_guiWindowGetSize && g_starbaseIcons.apply)
+                         : !g_starbaseTemplatesOn;
+        const bool autoUpgradeOk =
+            tc.autoUpgrade ? (g_autoUpgradeOn && g_starbaseViewUpdate && g_platformUpgrade.vtable) : !g_autoUpgradeOn;
+        const bool reinforceOk =
+            tc.reinforce ? (g_reinforceOn && g_starbaseViewUpdate && g_calcBuildLocations && g_reinforce.shipsQueueRef)
+                         : !g_reinforceOn;
+        const bool designOk =
+            tc.designLib
+                ? (designLocated ? g_designLibOn && g_designLib.loadDesign && g_designLib.popupOk && g_designLib.templates
+                                 : !g_designLibOn)
+                : !g_designLibOn;
+        const bool valid = rxOk && g_origNavigationReload && templatesOk && autoUpgradeOk && reinforceOk &&
+                           dialogHooked && designOk && (!tc.otherUi || g_uiPostCommand);
+        if (tc.designLib && !designLocated)
             printf("ship design library not located on this build (%s); checked that it stays off\n",
                    designError.c_str());
-        printf("starbase installation with other UI %d: %s\n", otherUi, valid ? "PASS" : "FAIL");
+        printf("%s: %s\n", tc.name, valid ? "PASS" : "FAIL");
         failures += !valid;
+
         g_starbaseTemplatesOn = false;
+        g_starbaseReserveOn = false;
         g_autoUpgradeOn = false;
         g_reinforceOn = false;
         g_designLibOn = false;
         g_reinforce = {};
         g_calcBuildLocations = nullptr;
+        // The next case's copy may land at the same address: forget this one's patches.
+        ResetHooksForTest(base, base + sourceNt->OptionalHeader.SizeOfImage);
+        locate::ForgetPatches(base, base + sourceNt->OptionalHeader.SizeOfImage);
         VirtualFree(base, 0, MEM_RELEASE);
     }
+
+    for (const ExecBlock& block : g_execBlocks) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(block.base, &mbi, sizeof(mbi)) || mbi.Protect != PAGE_EXECUTE_READ) {
+            printf("FAIL: stub block %p not locked PAGE_EXECUTE_READ (0x%lx)\n",
+                   reinterpret_cast<void*>(block.base), mbi.Protect);
+            ++failures;
+        }
+    }
+
     g_log = nullptr;
     DeleteCriticalSection(&g_logLock);
     FreeLibrary(mod);

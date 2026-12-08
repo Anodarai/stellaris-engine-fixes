@@ -1,5 +1,5 @@
-// Included by dllmain.cpp after starbasetemplates_runtime.inl, whose button cloning and placement
-// (starbasetemplates_widgets.inl) and naming dialog (starbasetemplates_dialogs.inl) it shares.
+// Included by dllmain.cpp after guihelpers_runtime.inl, whose button cloning, placement and naming
+// dialog it shares (independently of starbase_templates).
 // Everything runs on the game's main thread (clicks, the frame hook).
 //
 // The ship designer gets a "Design library" button. It opens a panel of buttons: Save current,
@@ -24,8 +24,8 @@ namespace sdl = shipdesignlibrary;
 sdl::Locations g_designLib;
 std::atomic<bool> g_designLibOn{false};
 sdl::Library g_designLibrary; // main thread only; written to the global store under g_storeLock
-StarbaseControl g_designControls[sdl::kControls];
-StarbaseControl g_designBackground; // inert; none without the content mod
+GuiControl g_designControls[sdl::kControls];
+GuiControl g_designBackground; // inert; none without the content mod
 enum DesignSkinRole { kDesignToggle, kDesignAction, kDesignPager, kDesignLabel, kDesignRow, kDesignBack, kDesignRoles };
 constexpr const char* kDesignSkinWindow = "sef_ship_design_library_skin";
 constexpr const char* kDesignSkinNames[kDesignRoles] = {"toggle", "action", "pager", "label", "row", "background"};
@@ -169,7 +169,7 @@ bool DesignPlacedRect(uint8_t* button, sdl::Rect& rect) {
     using namespace uinavigation;
     using namespace starbasetemplates;
     Point size{};
-    if (!button || !StarbaseButtonSize(button, size, 4000))
+    if (!button || !GuiButtonMeasureSize(button, size, 4000))
         return false;
     const auto at = Field<Point>(button, kButtonPosition);
     rect = {at.x, at.y, size.x, size.y};
@@ -178,7 +178,7 @@ bool DesignPlacedRect(uint8_t* button, sdl::Rect& rect) {
 
 void DesignPlace(uint8_t* button, const sdl::Rect& r) {
     if (button)
-        StarbasePlaceButton(button, {r.x, r.y, r.w, r.h});
+        GuiButtonPlace(button, {r.x, r.y, r.w, r.h});
 }
 
 // Delete/Close, the status line and the backdrop follow the last row shown.
@@ -218,8 +218,8 @@ void AddShipDesignControlsImpl(uint8_t* view, bool reloaded) {
     p.viewVtable = Field<uintptr_t>(view, 0);
     p.rootVtable = Field<uintptr_t>(root, 0);
     Point size{1272, 642};
-    if (g_windowGetSize)
-        g_windowGetSize(root, &size);
+    if (g_guiWindowGetSize)
+        g_guiWindowGetSize(root, &size);
     const auto window = sdl::WindowRect(size.x, size.y);
     size = {window.w, window.h};
 
@@ -228,8 +228,8 @@ void AddShipDesignControlsImpl(uint8_t* view, bool reloaded) {
     auto panel = sdl::DefaultPanel(window);
     bool panelFromMod = false;
     if (skin[kDesignBack]) {
-        auto* back = StarbaseCreateButton(skin[kDesignBack], root, size, {0, 0, 0, 0}, "sef_design_background", "",
-                                          g_designBackground, view, root, -1, nullptr, 0, kStarbaseInertObserver);
+        auto* back = GuiCreateButton(skin[kDesignBack], root, size, {0, 0, 0, 0}, "sef_design_background", "",
+                                     g_designBackground, view, root, -1, nullptr, 0, kGuiInertObserver);
         sdl::Rect placed{};
         if (back && fromMod[kDesignBack] && DesignPlacedRect(back, placed) &&
             sdl::Plausible(placed, window, sdl::kMinPanelWidth, 100)) {
@@ -237,7 +237,7 @@ void AddShipDesignControlsImpl(uint8_t* view, bool reloaded) {
             panelFromMod = true;
         }
         if (back)
-            StarbaseShowButton(back, false);
+            GuiButtonShow(back, false);
         else
             g_designBackground = {}; // the panel works without it
     }
@@ -272,9 +272,9 @@ void AddShipDesignControlsImpl(uint8_t* view, bool reloaded) {
         // The mod's toggle stays where its type says; read back where that is.
         const bool own = i == sdl::kToggle && fromMod[kDesignToggle];
         const auto rect = own ? sdl::Rect{0, 0, 0, 0} : sdl::Layout(i, p.geometry, p.geometry.rows);
-        auto* button = StarbaseCreateButton(type, root, size, {rect.x, rect.y, rect.w, rect.h}, names[i],
-                                            i < sdl::kRow0 ? labels[i] : "", g_designControls[i], view, root, i,
-                                            nullptr, 0, kDesignObserver);
+        auto* button = GuiCreateButton(type, root, size, {rect.x, rect.y, rect.w, rect.h}, names[i],
+                                       i < sdl::kRow0 ? labels[i] : "", g_designControls[i], view, root, i, nullptr, 0,
+                                       kDesignObserver);
         if (!button) {
             Log(LogLevel::Warn, "ship_design_library", "could not create the library buttons");
             return;
@@ -289,7 +289,7 @@ void AddShipDesignControlsImpl(uint8_t* view, bool reloaded) {
             }
         }
         if (i != sdl::kToggle)
-            StarbaseShowButton(button, false);
+            GuiButtonShow(button, false);
     }
     p.layoutRows = -1;
     DesignFitRows(p.geometry.rows);
@@ -316,23 +316,28 @@ void AddShipDesignControls(uint8_t* view, bool reloaded) {
     }
 }
 
-// Needs the starbase templates' button helpers and naming dialog (InstallStarbaseTemplates, run first)
-// and the script storage's global store.
+void ShipDesignReloadCb(uint8_t* view, bool reloaded, void*) {
+    AddShipDesignControls(view, reloaded);
+}
+
+void ShipDesignFrameCb(uint8_t*, void*) {
+    ShipDesignLibraryFrame();
+}
+
+// Uses the shared GUI button/dialog helpers (guihelpers_runtime.inl) and the script storage's global store.
 void InstallShipDesignLibrary(HMODULE self, const locate::Image& image) {
     if (!IniOnLogged(self, "interface", "ship_design_library", true, "ship_design_library"))
         return;
-    if (!g_storeOn || !g_origNavigationReload || !g_origCheckTick) {
+    if (!g_storeOn || !EnsureGuiReloadHub(image) || !FrameHubReady() || !g_str.buildString || !g_str.gameFree) {
         Log(LogLevel::Warn, "ship_design_library", "needs [script_storage] enabled=1 and the GUI hooks; off");
-        return;
-    }
-    if (!g_starbaseButtonText || !g_starbaseButtonSize || !g_starbaseAcceptOriginal ||
-        !g_starbaseDialogUi.dialogConstructor || !g_starbaseTemplateReader.construction.allocate ||
-        !g_starbaseTemplateReader.selection.gameState || !g_str.buildString || !g_str.gameFree) {
-        Log(LogLevel::Warn, "ship_design_library", "needs starbase_templates=1 (its buttons and name dialog); off");
         return;
     }
     std::string error;
     if (!sdl::Locate(image, g_designLib, error)) {
+        Log(LogLevel::Warn, "ship_design_library", "%s; off", error.c_str());
+        return;
+    }
+    if (!EnsureGuiWidgets(image, error) || !EnsureGuiTextDialog(image, error) || !EnsureGameSelection(image, error)) {
         Log(LogLevel::Warn, "ship_design_library", "%s; off", error.c_str());
         return;
     }
@@ -346,6 +351,8 @@ void InstallShipDesignLibrary(HMODULE self, const locate::Image& image) {
         }
     }
     g_designLibOn = true;
+    g_hubs.SubscribeGuiReload("ship_design_library", &ShipDesignReloadCb, nullptr, 15);
+    g_hubs.SubscribeFrame("ship_design_library", &ShipDesignFrameCb);
     Log(LogLevel::Info, "ship_design_library",
         "installed the ship designer's Design library button (%zu saved designs)", g_designLibrary.size());
 }

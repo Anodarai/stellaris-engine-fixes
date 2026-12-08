@@ -402,6 +402,353 @@ void InstallMegaAfford(HMODULE self, const locate::Image& img) {
         g_affordVerify ? ", verifying every cached answer against the game's" : "");
 }
 
+// ---- AI fleet assignment distances ----
+//
+// CAIMilitaryMinister::TryAssignMilitaryFleetsToGroup sorts the country's available fleets by their
+// distance to the group's target. Its comparator calls CGalacticMapCache::GetDistance for both
+// fleets on every comparison: a bypass-aware path search each time, so a sort of F fleets runs
+// about 2·F·log F searches for only F distinct answers (re/late_game_461.md section 2). The sort
+// runs inside the country's AI update, with the game state read-only, and the distance depends only
+// on (country, from, to); so within one sort call, on its thread, each answer is computed once.
+// Outside the two sort calls GetDistance runs unchanged.
+//
+// [speed] ai_distance_cache=0 turns this off; ai_distance_verify=1 also runs the game's function
+// on every cached answer, returns the game's and logs any difference.
+
+locate::AiDistanceLocations g_aiDist;
+using GetDistanceFn = int64_t*(__fastcall*)(int64_t* out, const void* country, const void* from, const void* to);
+using InsertionSortFn = void*(__fastcall*)(void* first, void* last, void* pred);
+using StableSortFn = void*(__fastcall*)(void* first, void* last, int64_t count, void* buffer, int64_t size,
+                                        void* pred);
+GetDistanceFn g_origGetDistance = nullptr;
+InsertionSortFn g_origInsertionSort = nullptr;
+StableSortFn g_origStableSort = nullptr;
+bool g_aiDistVerify = false;
+devstats::Counter g_aiDistScopes{0}, g_aiDistCalls{0}, g_aiDistCached{0};
+std::atomic<uint64_t> g_aiDistMismatches{0}; // limits the verify log
+
+struct AiDistKey {
+    const void* country;
+    const void* from;
+    const void* to;
+    bool operator==(const AiDistKey& o) const { return country == o.country && from == o.from && to == o.to; }
+};
+struct AiDistHash {
+    size_t operator()(const AiDistKey& k) const {
+        auto h = reinterpret_cast<uintptr_t>(k.country) * 0x9E3779B97F4A7C15ull;
+        h ^= reinterpret_cast<uintptr_t>(k.from) + 0x7F4A7C159E3779B9ull + (h << 6) + (h >> 2);
+        h ^= reinterpret_cast<uintptr_t>(k.to) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+        return static_cast<size_t>(h);
+    }
+};
+thread_local int t_aiDistDepth = 0;
+thread_local std::unordered_map<AiDistKey, int64_t, AiDistHash> t_aiDistCache;
+
+int64_t* __fastcall GetDistanceHook(int64_t* out, const void* country, const void* from, const void* to) {
+    if (t_aiDistDepth == 0)
+        return g_origGetDistance(out, country, from, to);
+    g_aiDistCalls.fetch_add(1, std::memory_order_relaxed);
+    AiDistKey key{country, from, to};
+    auto it = t_aiDistCache.find(key);
+    if (it == t_aiDistCache.end()) {
+        int64_t* r = g_origGetDistance(out, country, from, to);
+        t_aiDistCache.emplace(key, *out);
+        return r;
+    }
+    g_aiDistCached.fetch_add(1, std::memory_order_relaxed);
+    if (g_aiDistVerify) {
+        int64_t* r = g_origGetDistance(out, country, from, to);
+        if (*out != it->second && g_aiDistMismatches.fetch_add(1) < 20) {
+            Log(LogLevel::Error, "ai_distance", "GetDistance MISMATCH: country %p %p -> %p: game %lld, cached %lld",
+                country, from, to, static_cast<long long>(*out), static_cast<long long>(it->second));
+        }
+        return r;
+    }
+    *out = it->second;
+    return out;
+}
+
+// Scope for the cache: one sort call on this thread.
+struct AiDistScope {
+    AiDistScope() {
+        g_aiDistScopes.fetch_add(1, std::memory_order_relaxed);
+        ++t_aiDistDepth;
+    }
+    ~AiDistScope() {
+        if (--t_aiDistDepth == 0)
+            t_aiDistCache.clear();
+    }
+};
+
+void* __fastcall InsertionSortHook(void* first, void* last, void* pred) {
+    AiDistScope scope;
+    return g_origInsertionSort(first, last, pred);
+}
+
+void* __fastcall StableSortHook(void* first, void* last, int64_t count, void* buffer, int64_t size, void* pred) {
+    AiDistScope scope;
+    return g_origStableSort(first, last, count, buffer, size, pred);
+}
+
+void InstallAiDistance(HMODULE self, const locate::Image& img) {
+    if (!IniOn(self, "speed", "ai_distance_cache", true)) {
+        Log(LogLevel::Info, "ai_distance", "off (ai_distance_cache=0)");
+        return;
+    }
+    g_aiDistVerify = IniOn(self, "speed", "ai_distance_verify", false);
+    std::string error;
+    if (!locate::LocateAiDistance(img, g_aiDist, error)) {
+        Log(LogLevel::Error, "ai_distance", "%s; off", error.c_str());
+        return;
+    }
+    Log(LogLevel::Debug, "ai_distance", "GetDistance +%llX, sort calls +%llX and +%llX", Rva(g_aiDist.getDistance),
+        Rva(g_aiDist.insertionCall), Rva(g_aiDist.stableCall));
+    // GetDistance first: until a sort call is redirected, t_aiDistDepth stays 0 and it passes through.
+    auto dist = InstallJumpHook(g_aiDist.getDistance, locate::kGetDistanceStolenBytes,
+                                reinterpret_cast<void*>(&GetDistanceHook));
+    if (!dist) {
+        Log(LogLevel::Error, "ai_distance", "failed to hook GetDistance; off");
+        return;
+    }
+    g_origGetDistance = reinterpret_cast<GetDistanceFn>(dist);
+    g_origInsertionSort = reinterpret_cast<InsertionSortFn>(g_aiDist.insertionSort);
+    g_origStableSort = reinterpret_cast<StableSortFn>(g_aiDist.stableSort);
+    if (!RedirectCall(g_aiDist.insertionCall, reinterpret_cast<const void*>(&InsertionSortHook)) ||
+        !RedirectCall(g_aiDist.stableCall, reinterpret_cast<const void*>(&StableSortHook))) {
+        // A redirected call alone is harmless: it only opens a scope the cache answers exactly.
+        Log(LogLevel::Error, "ai_distance", "failed to redirect the sort calls; caching where redirected");
+        return;
+    }
+    Log(LogLevel::Info, "ai_distance", "hooks installed; GetDistance cached per fleet sort%s",
+        g_aiDistVerify ? ", verifying every cached answer against the game's" : "");
+}
+
+#ifdef SEF_DEV_STATS
+void LogAiDistanceStats() {
+    if (!g_origGetDistance)
+        return;
+    uint64_t calls = g_aiDistCalls.load(), cached = g_aiDistCached.load();
+    Log(LogLevel::Stats, "ai_distance", "sorts=%llu calls=%llu cached=%llu cached_pct=%.1f verify=%d mismatches=%llu",
+        g_aiDistScopes.load(), calls, cached, calls ? 100.0 * cached / calls : 0.0, g_aiDistVerify,
+        g_aiDistMismatches.load());
+}
+#endif
+
+// ---- Ship modifier lookups ----
+//
+// CShipSize::GetModifierValue answers every ship stat (regen, evasion, hit points, armor, shields,
+// damage, ranges, combat targeting): it searches the ship's modifier type array from the start for
+// the type, then again for its hull-size variant (GetModifierType), and adds both values, clamped
+// for flagged types. Lists hold about 40 entries and both searches usually find nothing, so a call
+// compares about 80 ints (re/late_game_461.md section 3). This replaces the function with the same
+// steps, the two searches done in one SIMD pass (shipmodifier.h): the same first indices, values and
+// clamping. The pattern matches the whole function, so it only installs on code that does exactly
+// this.
+//
+// [speed] fast_ship_modifiers=0 turns this off; fast_ship_modifiers_verify=1 also runs the game's
+// function on every call, returns the game's answer and logs any difference.
+
+locate::ShipModifierLocations g_shipMod;
+using ShipModifierValueFn = int64_t*(__fastcall*)(const uint8_t* size, int64_t* out, const uint8_t* mod, int32_t type);
+using ShipModifierTypeFn = int32_t(__fastcall*)(const uint8_t* size, int32_t type);
+ShipModifierValueFn g_origShipModValue = nullptr;
+ShipModifierTypeFn g_shipModType = nullptr;
+bool g_shipModAvx2 = false;
+bool g_shipModVerify = false;
+devstats::Counter g_shipModCalls{0};
+std::atomic<uint64_t> g_shipModMismatches{0};
+
+inline bool ShipModifierClamps(const uint8_t* table, int32_t type) {
+    return (*reinterpret_cast<const uint32_t*>(table + static_cast<int64_t>(type) * 0xB0 + 0xA8) >> 5 & 1) != 0;
+}
+
+int64_t ShipModifierValue(const uint8_t* size, const uint8_t* mod, int32_t type) {
+    const int n = *reinterpret_cast<const int32_t*>(mod + 0x1C);
+    const int32_t sizeType = g_shipModType(size, type);
+    if (n <= 0)
+        return 0;
+    const int32_t* types = *reinterpret_cast<const int32_t* const*>(mod + 0x10);
+    shipmod::Found f =
+        g_shipModAvx2 ? shipmod::FindAvx2(types, n, type, sizeType) : shipmod::FindSse2(types, n, type, sizeType);
+    if (f.first < 0 && f.second < 0)
+        return 0;
+    const uint8_t* values = *reinterpret_cast<const uint8_t* const*>(mod + 0x38);
+    const uint8_t* table = *g_shipMod.typeTable;
+    uint64_t sum = 0;
+    if (f.first >= 0)
+        sum += static_cast<uint64_t>(shipmod::Clamped(
+            *reinterpret_cast<const int64_t*>(values + static_cast<int64_t>(f.first) * 16), ShipModifierClamps(table, type)));
+    if (f.second >= 0)
+        sum += static_cast<uint64_t>(
+            shipmod::Clamped(*reinterpret_cast<const int64_t*>(values + static_cast<int64_t>(f.second) * 16),
+                             ShipModifierClamps(table, sizeType)));
+    return static_cast<int64_t>(sum);
+}
+
+int64_t* __fastcall ShipModifierValueHook(const uint8_t* size, int64_t* out, const uint8_t* mod, int32_t type) {
+    g_shipModCalls.fetch_add(1, std::memory_order_relaxed);
+    int64_t value = ShipModifierValue(size, mod, type);
+    if (g_shipModVerify) {
+        int64_t* r = g_origShipModValue(size, out, mod, type);
+        if (*out != value && g_shipModMismatches.fetch_add(1) < 20) {
+            Log(LogLevel::Error, "ship_modifiers", "GetModifierValue MISMATCH: modifier %p type %d: game %lld, ours %lld",
+                mod, type, static_cast<long long>(*out), static_cast<long long>(value));
+        }
+        return r;
+    }
+    *out = value;
+    return out;
+}
+
+void InstallShipModifiers(HMODULE self, const locate::Image& img) {
+    if (!IniOn(self, "speed", "fast_ship_modifiers", true)) {
+        Log(LogLevel::Info, "ship_modifiers", "off (fast_ship_modifiers=0)");
+        return;
+    }
+    g_shipModVerify = IniOn(self, "speed", "fast_ship_modifiers_verify", false);
+    std::string error;
+    if (!locate::LocateShipModifiers(img, g_shipMod, error)) {
+        Log(LogLevel::Error, "ship_modifiers", "%s; off", error.c_str());
+        return;
+    }
+    g_shipModType = reinterpret_cast<ShipModifierTypeFn>(g_shipMod.getType);
+    g_shipModAvx2 = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != 0;
+    Log(LogLevel::Debug, "ship_modifiers", "GetModifierValue +%llX, GetModifierType +%llX", Rva(g_shipMod.getValue),
+        Rva(g_shipMod.getType));
+    auto orig = InstallJumpHook(g_shipMod.getValue, locate::kShipModifierValueStolenBytes,
+                                reinterpret_cast<void*>(&ShipModifierValueHook));
+    if (!orig) {
+        Log(LogLevel::Error, "ship_modifiers", "failed to hook GetModifierValue; off");
+        return;
+    }
+    g_origShipModValue = reinterpret_cast<ShipModifierValueFn>(orig);
+    Log(LogLevel::Info, "ship_modifiers", "hooks installed; GetModifierValue searches with %s%s",
+        g_shipModAvx2 ? "AVX2" : "SSE2", g_shipModVerify ? ", verifying every answer against the game's" : "");
+}
+
+#ifdef SEF_DEV_STATS
+void LogShipModifierStats() {
+    if (!g_origShipModValue)
+        return;
+    Log(LogLevel::Stats, "ship_modifiers", "calls=%llu verify=%d mismatches=%llu", g_shipModCalls.load(),
+        g_shipModVerify, g_shipModMismatches.load());
+}
+#endif
+
+// ---- Faction approval ----
+//
+// CPopFactionDemandType::CalcApprovalEffect (4.6.x) runs for every demand of every faction each time
+// approval is evaluated, on the main thread and the workers: 3% of each on late-game saves. It copies
+// the country's and the faction's modifiers into a new array to look up one modifier type, and 83%
+// of its time is those copies (re/script_profile_461.md section 1). This replaces it with the same
+// steps on the two modifiers where they are (factionapproval.h): IsFulfilled picks the approval and
+// the type, the same country lookup, the same first entries, clamp, floor and fixed-point products.
+//
+// [speed] fast_faction_approval=0 turns this off; fast_faction_approval_verify=1 also runs the
+// game's function on every call, returns the game's answer and logs any difference.
+
+locate::FactionApprovalLocations g_faction;
+using FactionApprovalFn = int64_t*(__fastcall*)(const uint8_t* demand, int64_t* out, const uint8_t* faction);
+using FactionFulfilledFn = bool(__fastcall*)(const uint8_t* demand, const uint8_t* faction);
+FactionApprovalFn g_origFactionApproval = nullptr;
+FactionFulfilledFn g_factionFulfilled = nullptr;
+bool g_factionVerify = false;
+devstats::Counter g_factionCalls{0};
+std::atomic<uint64_t> g_factionMismatches{0};
+// In verify mode, both functions on the same calls: ours first (colder caches), then the game's.
+devstats::Timer g_factionOurs, g_factionGame;
+
+// A CModifier's value for `type`, as the game's multiplier reads each modifier it is given.
+int64_t FactionModifierValue(const uint8_t* mod, int32_t type, bool clamp) {
+    return factionapproval::ModifierValue(*reinterpret_cast<const int32_t* const*>(mod + 0x10),
+                                          *reinterpret_cast<const int32_t*>(mod + 0x1C),
+                                          *reinterpret_cast<const uint8_t* const*>(mod + 0x38), type, clamp);
+}
+
+int64_t FactionApproval(const uint8_t* demand, const uint8_t* faction) {
+    const int which = g_factionFulfilled(demand, faction) ? 0 : 1;
+    const int64_t approval = *reinterpret_cast<const int64_t*>(demand + g_faction.approval[which]);
+    const int32_t type = g_faction.type[which];
+    // The faction's country, or the null country, as the game looks it up.
+    const uint32_t id = *reinterpret_cast<const uint32_t*>(faction + g_faction.factionCountry);
+    const uint8_t* country = nullptr;
+    if (const uint8_t* db = *g_faction.countryDb) {
+        const uint32_t index = id & 0xFFFFFF;
+        if (index < *reinterpret_cast<const uint32_t*>(db + 0x20)) {
+            const uint8_t* entries = *reinterpret_cast<const uint8_t* const*>(db + 0x18);
+            const uint8_t* obj = *reinterpret_cast<const uint8_t* const*>(entries + 8 + static_cast<size_t>(index) * 16);
+            if (obj && *reinterpret_cast<const uint32_t*>(obj + g_faction.countryId) == id)
+                country = obj;
+        }
+    }
+    if (!country)
+        country = *g_faction.nullCountry;
+    const uint8_t* record = *g_faction.typeTable + static_cast<int64_t>(type) * 0xB0;
+    const int64_t floor = *reinterpret_cast<const int64_t*>(record + 0xA0);
+    const bool clamp = (*reinterpret_cast<const uint32_t*>(record + 0xA8) >> 5 & 1) != 0;
+    const uint64_t sum = static_cast<uint64_t>(FactionModifierValue(country + g_faction.countryModifier, type, clamp)) +
+                         static_cast<uint64_t>(FactionModifierValue(faction + g_faction.factionModifier, type, clamp));
+    return factionapproval::Effect(approval, factionapproval::Multiplier(static_cast<int64_t>(sum), floor));
+}
+
+int64_t* __fastcall FactionApprovalHook(const uint8_t* demand, int64_t* out, const uint8_t* faction) {
+    g_factionCalls.fetch_add(1, std::memory_order_relaxed);
+    if (g_factionVerify) {
+        LONGLONG start = devstats::Ticks();
+        const int64_t value = FactionApproval(demand, faction);
+        g_factionOurs.AddSince(start);
+        start = devstats::Ticks();
+        int64_t* r = g_origFactionApproval(demand, out, faction);
+        g_factionGame.AddSince(start);
+        if (*out != value && g_factionMismatches.fetch_add(1) < 20) {
+            Log(LogLevel::Error, "faction_approval", "CalcApprovalEffect MISMATCH: demand %p faction %p: game %lld, ours %lld",
+                demand, faction, static_cast<long long>(*out), static_cast<long long>(value));
+        }
+        return r;
+    }
+    *out = FactionApproval(demand, faction);
+    return out;
+}
+
+void InstallFactionApproval(HMODULE self, const locate::Image& img) {
+    if (!IniOn(self, "speed", "fast_faction_approval", true)) {
+        Log(LogLevel::Info, "faction_approval", "off (fast_faction_approval=0)");
+        return;
+    }
+    g_factionVerify = IniOn(self, "speed", "fast_faction_approval_verify", false);
+    std::string error;
+    if (!locate::LocateFactionApproval(img, g_faction, error)) {
+        // 4.5.x has a different approval function; 4.6.0 and later must match.
+        if (!locate::IsLoadRequestBuild(img))
+            Log(LogLevel::Info, "faction_approval", "off: needs Stellaris 4.6.0 or later");
+        else
+            Log(LogLevel::Error, "faction_approval", "%s; off", error.c_str());
+        return;
+    }
+    g_factionFulfilled = reinterpret_cast<FactionFulfilledFn>(g_faction.isFulfilled);
+    Log(LogLevel::Debug, "faction_approval", "CalcApprovalEffect +%llX, IsFulfilled +%llX, types 0x%X/0x%X",
+        Rva(g_faction.calcApproval), Rva(g_faction.isFulfilled), g_faction.type[0], g_faction.type[1]);
+    auto orig = InstallJumpHook(g_faction.calcApproval, locate::kFactionApprovalStolenBytes,
+                                reinterpret_cast<void*>(&FactionApprovalHook));
+    if (!orig) {
+        Log(LogLevel::Error, "faction_approval", "failed to hook CalcApprovalEffect; off");
+        return;
+    }
+    g_origFactionApproval = reinterpret_cast<FactionApprovalFn>(orig);
+    Log(LogLevel::Info, "faction_approval", "hooks installed; demands' approval read without copying modifiers%s",
+        g_factionVerify ? ", verifying every answer against the game's" : "");
+}
+
+#ifdef SEF_DEV_STATS
+void LogFactionApprovalStats() {
+    if (!g_origFactionApproval)
+        return;
+    const auto ours = g_factionOurs.Total(), game = g_factionGame.Total();
+    Log(LogLevel::Stats, "faction_approval", "calls=%llu verify=%d mismatches=%llu ours_ms=%.1f game_ms=%.1f",
+        g_factionCalls.load(), g_factionVerify, g_factionMismatches.load(), ours.ms, game.ms);
+}
+#endif
+
 #ifdef SEF_DEV_STATS
 void LogAffordStats() {
     if (!g_origFindBest)

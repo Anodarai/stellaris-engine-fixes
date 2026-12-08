@@ -468,16 +468,13 @@ void __fastcall PixelTableWithSizeHook(void* systems, int gridSize) {
     g_origPixelTableWithSize(systems, gridSize);
 }
 
-void RebuildDistances(void* cache, void* systems); // hyperlanedistances_runtime.inl
-void InstallFastDistances(HMODULE self, const locate::Image& img);
-
 void __fastcall DistancesHook(void* cache, void* systems) {
     OutsideRebuild outside("distances");
     SpawnTiming* t = MapTiming();
     if (t)
         ++t->distanceCalls;
     SpawnTimer timer(t ? &t->distances : nullptr);
-    RebuildDistances(cache, systems);
+    g_origDistances(cache, systems);
 }
 
 // ---------------------------------------------------------------------------
@@ -789,6 +786,18 @@ bool SpawnCommand(const std::string& arg, std::string& reply) {
     return true;
 }
 
+bool SpawnCommandCb(const char* arg, hubs::ConsoleReply reply, void*) {
+    std::string out;
+    const bool ok = SpawnCommand(arg ? arg : "", out);
+    if (reply.set)
+        reply.set(reply.ctx, out.data(), out.size());
+    return ok;
+}
+
+void SpawnTestFrameCb(uint8_t*, void*) {
+    SpawnTestFrame();
+}
+
 // ---------------------------------------------------------------------------
 // Installation
 
@@ -801,39 +810,48 @@ void InstallSpawnSystem(HMODULE self, const locate::Image& img) {
             error.c_str());
         return;
     }
-    const JumpHook hooks[] = {
-        {g_spawnAt.execute, spawnsystem::kExecuteStolen, reinterpret_cast<void*>(&SpawnExecuteHook)},
-        {g_spawnAt.findPosition, spawnsystem::kFindPositionStolen, reinterpret_cast<void*>(&FindPositionHook)},
-        {g_spawnAt.spawn, spawnsystem::kSpawnStolen, reinterpret_cast<void*>(&SpawnSystemHook)},
-        {g_spawnAt.initSystem, spawnsystem::kInitSystemStolen, reinterpret_cast<void*>(&InitSystemHook)},
-        {g_spawnAt.generateMap, spawnsystem::kGenerateMapStolen, reinterpret_cast<void*>(&GenerateMapHook)},
-        {g_spawnAt.databaseArrays, spawnsystem::kDatabaseArraysStolen, reinterpret_cast<void*>(&DatabaseArraysHook)},
-        {g_spawnAt.pixelTable,
-         g_spawnAt.pixelTableHasSize ? spawnsystem::kPixelTableStolen460 : spawnsystem::kPixelTableStolen,
-         g_spawnAt.pixelTableHasSize ? reinterpret_cast<void*>(&PixelTableWithSizeHook)
-                                    : reinterpret_cast<void*>(&PixelTableHook)},
-        {g_spawnAt.distances, spawnsystem::kDistancesStolen, reinterpret_cast<void*>(&DistancesHook)},
-    };
-    uint8_t* originals[std::size(hooks)] = {};
-    // The originals are set before any hook can run: DllMain runs before the game's code.
-    if (!InstallJumpHooks(hooks, std::size(hooks), originals)) {
+    const uint32_t gid = g_hooks.BeginGroup("spawn_system");
+    const bool ok =
+        RegisterJumpHook("spawn_system", g_spawnAt.execute, spawnsystem::kExecuteStolen,
+                         reinterpret_cast<void*>(&SpawnExecuteHook), reinterpret_cast<void**>(&g_origSpawnExecute),
+                         hooks::Role::Around, hooks::kFlagNone, 0, gid) &&
+        RegisterJumpHook("spawn_system", g_spawnAt.findPosition, spawnsystem::kFindPositionStolen,
+                         reinterpret_cast<void*>(&FindPositionHook), reinterpret_cast<void**>(&g_origFindPosition),
+                         hooks::Role::Around, hooks::kFlagNone, 0, gid) &&
+        RegisterJumpHook("spawn_system", g_spawnAt.spawn, spawnsystem::kSpawnStolen,
+                         reinterpret_cast<void*>(&SpawnSystemHook), reinterpret_cast<void**>(&g_origSpawnSystem),
+                         hooks::Role::Around, hooks::kFlagNone, 0, gid) &&
+        RegisterJumpHook("spawn_system", g_spawnAt.initSystem, spawnsystem::kInitSystemStolen,
+                         reinterpret_cast<void*>(&InitSystemHook), reinterpret_cast<void**>(&g_origInitSystem),
+                         hooks::Role::Around, hooks::kFlagNone, 0, gid) &&
+        RegisterJumpHook("spawn_system", g_spawnAt.generateMap, spawnsystem::kGenerateMapStolen,
+                         reinterpret_cast<void*>(&GenerateMapHook), reinterpret_cast<void**>(&g_origGenerateMap),
+                         hooks::Role::Around, hooks::kFlagNone, 0, gid) &&
+        RegisterJumpHook("spawn_system", g_spawnAt.databaseArrays, spawnsystem::kDatabaseArraysStolen,
+                         reinterpret_cast<void*>(&DatabaseArraysHook),
+                         reinterpret_cast<void**>(&g_origDatabaseArrays), hooks::Role::Around, hooks::kFlagNone, 0,
+                         gid) &&
+        RegisterJumpHook(
+            "spawn_system", g_spawnAt.pixelTable,
+            g_spawnAt.pixelTableHasSize ? spawnsystem::kPixelTableStolen460 : spawnsystem::kPixelTableStolen,
+            g_spawnAt.pixelTableHasSize ? reinterpret_cast<void*>(&PixelTableWithSizeHook)
+                                        : reinterpret_cast<void*>(&PixelTableHook),
+            g_spawnAt.pixelTableHasSize ? reinterpret_cast<void**>(&g_origPixelTableWithSize)
+                                        : reinterpret_cast<void**>(&g_origPixelTable),
+            hooks::Role::Around, hooks::kFlagNone, 0, gid) &&
+        RegisterJumpHook("spawn_system", g_spawnAt.distances, spawnsystem::kDistancesStolen,
+                         reinterpret_cast<void*>(&DistancesHook), reinterpret_cast<void**>(&g_origDistances),
+                         hooks::Role::Probe, hooks::kFlagNone, 0, gid);
+    if (!ok) {
+        g_hooks.AbortGroup(gid);
         Log(LogLevel::Error, "spawn_system",
             "failed to hook spawn_system; spawn_lane_clearance, spawn_trace and "
             "sef_spawn are off");
         return;
     }
-    g_origSpawnExecute = reinterpret_cast<SpawnExecuteFn>(originals[0]);
-    g_origFindPosition = reinterpret_cast<FindPositionFn>(originals[1]);
-    g_origSpawnSystem = reinterpret_cast<SpawnSystemFn>(originals[2]);
-    g_origInitSystem = reinterpret_cast<InitSystemFn>(originals[3]);
-    g_origGenerateMap = reinterpret_cast<StateFn>(originals[4]);
-    g_origDatabaseArrays = reinterpret_cast<StateFn>(originals[5]);
-    if (g_spawnAt.pixelTableHasSize)
-        g_origPixelTableWithSize = reinterpret_cast<PixelTableWithSizeFn>(originals[6]);
-    else
-        g_origPixelTable = reinterpret_cast<PixelTableFn>(originals[6]);
-    g_origDistances = reinterpret_cast<DistancesFn>(originals[7]);
     g_spawnHooked = true;
+    g_hubs.RegisterConsoleCommand("sef_spawn", "spawn_system", &SpawnCommandCb, nullptr, false);
+    g_hubs.SubscribeFrame("spawn_system", &SpawnTestFrameCb);
     g_laneClearance = clearance > 0 ? static_cast<int64_t>((std::min)(clearance, 1000)) * 100000 : 0;
     uint8_t* readExecute = nullptr;
     if (!g_bench.gameState ||
@@ -850,5 +868,4 @@ void InstallSpawnSystem(HMODULE self, const locate::Image& img) {
                               .c_str()
                         : "the game's own (spawn_lane_clearance=0)",
         g_spawnTrace ? "on" : "off");
-    InstallFastDistances(self, img);
 }

@@ -2,7 +2,7 @@
 // it runs auto-upgrade and steps the staged construction of applied templates.
 
 void StarbaseTemplateFrameImpl() {
-    if (!g_starbaseTemplatesOn || StoreMultiplayer())
+    if (!AnyStarbaseFeatureOn() || StoreMultiplayer())
         return;
     const auto now = GetTickCount64();
     if (now - g_starbaseLastPass < 100)
@@ -15,6 +15,8 @@ void StarbaseTemplateFrameImpl() {
     std::lock_guard<std::mutex> lock(g_starbaseTemplateLock);
     StarbaseAutoUpgradePass(local);
     ReinforcePrune();
+    if (!g_starbaseTemplatesOn)
+        return;
     auto& controller = g_starbaseTemplates;
     // Stop does not revoke posted commands. Reconcile them even after removing a job.
     for (auto p = controller.inFlight.begin(); p != controller.inFlight.end();) {
@@ -65,16 +67,24 @@ void StarbaseTemplateFrameImpl() {
     if (state.occupied)
         return;
     const auto& c = g_starbaseTemplateReader.construction;
-    starbasetemplates::CommandApi api{reinterpret_cast<void* (*)(size_t)>(c.allocate),
-                                      reinterpret_cast<starbasetemplates::CommandApi::Component>(c.module),
-                                      reinterpret_cast<starbasetemplates::CommandApi::Component>(c.building),
-                                      reinterpret_cast<starbasetemplates::CommandApi::Upgrade>(c.upgrade),
-                                      reinterpret_cast<void (*)(void*, bool)>(c.post)};
-    auto submit = [&](const starbasetemplates::Order& order, bool post) {
+    const auto& resLoc = g_starbaseTemplateReader.reserve;
+    const bool useReserve = g_starbaseReserveOn && g_starbaseTemplateReader.reserveLocated &&
+                            g_starbaseReserve.AnyActive();
+    starbasetemplates::CommandApi api{
+        reinterpret_cast<void* (*)(size_t)>(c.allocate),
+        reinterpret_cast<starbasetemplates::CommandApi::Component>(c.module),
+        reinterpret_cast<starbasetemplates::CommandApi::Component>(c.building),
+        reinterpret_cast<starbasetemplates::CommandApi::Upgrade>(c.upgrade),
+        reinterpret_cast<void (*)(void*, bool)>(c.post),
+        useReserve ? reinterpret_cast<starbasetemplates::CommandApi::ValidWithCost>(resLoc.isValidWithCost) : nullptr,
+        useReserve ? resLoc.tableAllocVtable : nullptr};
+    auto* countryPtr = useReserve ? StarbaseLocalCountryPtr() : nullptr;
+    auto submit = [&](const starbasetemplates::Order& order, bool post, int64_t* costOut = nullptr,
+                      int32_t costCount = 0) {
         auto* base = starbasetemplates::Reference(g_starbaseTemplateReader.selection.starbaseDatabase, id,
                                                   g_starbaseTemplateReader.selection.objectReference);
         auto* definition = g_starbaseTemplateReader.FindDefinition(order.kind, order.type);
-        return StarbaseSubmitGuarded(api, local, base, order, definition, post);
+        return StarbaseSubmitGuarded(api, local, base, order, definition, post, costOut, costCount);
     };
     controller.Tick(
         state,
@@ -83,6 +93,23 @@ void StarbaseTemplateFrameImpl() {
             // are not unlocked capacities. Native IsValid/CanSet checks the actual
             // current capacity, including level/modifier changes and slot restrictions.
             reason = "Waiting for resources or construction requirements";
+            if (useReserve && countryPtr) {
+                int64_t costs[starbasetemplates::kMaxReserveResources]{};
+                const int32_t resCount = g_starbaseTemplateReader.ResourceCount();
+                if (resCount > 0) {
+                    if (submit(order, false, costs, resCount) != starbasetemplates::Submission::Valid)
+                        return false;
+                    std::vector<starbasetemplates::ResourceSnapshot> snapshots;
+                    if (g_starbaseTemplateReader.ReadResources(countryPtr, snapshots, costs, resCount)) {
+                        const auto check = starbasetemplates::CheckReserve(g_starbaseReserve, snapshots);
+                        if (!check.allowed) {
+                            reason = starbasetemplates::ReserveBlockReason(check);
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+            }
             return submit(order, false) == starbasetemplates::Submission::Valid;
         },
         [&](const starbasetemplates::Order& order) {
@@ -95,8 +122,7 @@ void StarbaseTemplateFrame() {
     try {
         StarbaseTemplateFrameImpl();
     } catch (const std::exception& e) {
-        g_starbaseTemplatesOn = false;
-        Log(LogLevel::Error, "starbase_templates", "%s; disabled", e.what());
+        StarbaseDisable(e.what());
     } catch (...) {
         StarbaseDisable("unknown exception in the frame pass");
     }

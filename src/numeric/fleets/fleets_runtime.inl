@@ -10,7 +10,12 @@ fleetoverflow::Locations g_fleetPower;
 fleetoverflow::PowerFn g_originalFleetPower = nullptr;
 fleetoverflow::HealthFn g_originalHealthPower = nullptr;
 std::atomic<bool> g_fleetPowerFailed{false};
+bool g_fleetPowerInstalled = false;
 bool g_fleetPowerIncomplete = false, g_fleetStatsIncomplete = false;
+
+bool FleetPowerReady() {
+    return g_fleetPowerInstalled || g_originalHealthPower != nullptr;
+}
 
 // On Borealis, require the companion locators before writing any part of a fleet option.
 bool LocateFleetCompanions(const locate::Image& img, bool stats, std::string& error) {
@@ -77,24 +82,20 @@ void InstallFleetPowerArithmetic(HMODULE self, const locate::Image& img) {
         Log(LogLevel::Error, "fleet_power", "%s; off", error.c_str());
         return;
     }
-    auto power =
-        InstallJumpHook(g_fleetPower.power, fleetoverflow::kPowerStolen, reinterpret_cast<void*>(&FleetPowerHook));
-    if (!power) {
-        Log(LogLevel::Error, "fleet_power", "cannot install aggregate hook; off");
-        return;
-    }
-    g_originalFleetPower = reinterpret_cast<fleetoverflow::PowerFn>(power);
-    auto health = InstallJumpHook(g_fleetPower.healthPower, fleetoverflow::kHealthStolen,
-                                  reinterpret_cast<void*>(&HealthPowerHook));
-    if (!health) {
-        // The existing aggregate trampoline remains valid even if restoring code fails.
+    g_fleetPowerInstalled = false;
+    const uint32_t gid = g_hooks.BeginGroup("fleet_power");
+    if (!RegisterJumpHook("fleet_power", g_fleetPower.power, fleetoverflow::kPowerStolen,
+                          reinterpret_cast<void*>(&FleetPowerHook), reinterpret_cast<void**>(&g_originalFleetPower),
+                          hooks::Role::Replace, hooks::kFlagNone, 0, gid) ||
+        !RegisterJumpHook("fleet_power", g_fleetPower.healthPower, fleetoverflow::kHealthStolen,
+                          reinterpret_cast<void*>(&HealthPowerHook), reinterpret_cast<void**>(&g_originalHealthPower),
+                          hooks::Role::Replace, hooks::kFlagNone, 0, gid)) {
+        g_hooks.AbortGroup(gid);
         g_fleetPowerFailed.store(true);
-        bool restored = WriteCode(g_fleetPower.power, power, fleetoverflow::kPowerStolen);
-        Log(LogLevel::Error, "fleet_power", "cannot install health hook; off (aggregate restored=%d)",
-            restored ? 1 : 0);
+        Log(LogLevel::Error, "fleet_power", "cannot install fleet power hooks; off");
         return;
     }
-    g_originalHealthPower = reinterpret_cast<fleetoverflow::HealthFn>(health);
+    g_fleetPowerInstalled = true;
     Log(LogLevel::Info, "fleet_power",
         "wide sums, ratios and products at +%llX / +%llX; ship power production unchanged", Rva(g_fleetPower.power),
         Rva(g_fleetPower.healthPower));
@@ -633,7 +634,7 @@ void InstallShipStats(HMODULE self, const locate::Image& img) {
 void InstallShipFormula(HMODULE self, const locate::Image& img) {
     if (!NumericFix(self, "fleet_power_arithmetic", "ship_power"))
         return;
-    if (!g_originalHealthPower) {
+    if (!FleetPowerReady()) {
         Log(LogLevel::Error, "ship_power", "off: fleet-power arithmetic did not install");
         return;
     }

@@ -1,6 +1,8 @@
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <thread>
+#include <vector>
 #include "../src/numeric/economy/incomeaccumulator.h"
 int failures = 0;
 void Check(bool ok, const char* name) {
@@ -69,8 +71,69 @@ int main() {
         rejected = true;
     }
     Check(rejected, "overlap rejected before publication");
+
+    // Contention: 16 threads on the same few entries, as the month start's budget pass adds into
+    // the same country totals. Each thread adds, drains or compare-subtracts; afterwards every
+    // native entry must equal its wide value, clamped, and no amount may be lost or doubled.
+    constexpr int kThreads = 16, kIterations = 20000;
+    for (int round = 0; round < 10; ++round) {
+        std::array<int64_t, 6> hot{0, 0, INT64_MAX - 5, INT64_MIN + 5, 0, 1000000};
+        std::array<int64_t, 2> sink{0, 0};
+        pass.Begin({{hot.data(), hot.size()}, {sink.data(), sink.size()}});
+        std::atomic<int64_t> taken{0}, subtracted{0};
+        std::vector<std::thread> workers;
+        for (int thread = 0; thread < kThreads; ++thread)
+            workers.emplace_back([&, thread] {
+                int64_t previous;
+                for (int i = 0; i < kIterations; ++i) {
+                    pass.Add(hot.data(), (i % 3) - 1 + thread, previous);   // a plain hot total
+                    pass.Add(hot.data() + 2, thread % 2 ? 3 : -3, previous); // around INT64_MAX
+                    pass.Add(hot.data() + 3, thread % 2 ? -3 : 3, previous); // around INT64_MIN
+                    pass.Add(hot.data() + 4, 7, previous);
+                    if (thread == 0 && i % 64 == 0) {
+                        numeric::Sum part;
+                        pass.Take(hot.data() + 4, part);
+                        taken += part.Clamp();
+                    }
+                    if (thread % 4 == 1) {
+                        // The game's compare/subtract retry: expect the current value, subtract 1.
+                        for (;;) {
+                            numeric::Sum now;
+                            pass.Read(hot.data() + 5, now);
+                            int64_t seen;
+                            bool done = false;
+                            pass.CompareSubtract(hot.data() + 5, now.Clamp(), 1, seen, done);
+                            if (done)
+                                break;
+                        }
+                        subtracted += 1;
+                    }
+                    if (i % 1000 == 0)
+                        pass.Set(sink.data() + (thread % 2), thread);
+                }
+            });
+        for (auto& worker : workers)
+            worker.join();
+        int64_t expected0 = 0;
+        for (int thread = 0; thread < kThreads; ++thread)
+            for (int i = 0; i < kIterations; ++i)
+                expected0 += (i % 3) - 1 + thread;
+        Check(hot[0] == expected0, "contended adds are exact");
+        Check(hot[2] == INT64_MAX - 5 && hot[3] == INT64_MIN + 5, "contended adds cancel exactly at the limits");
+        Check(taken + hot[4] == int64_t(kThreads) * kIterations * 7, "concurrent drains lose and double nothing");
+        Check(hot[5] == 1000000 - subtracted && subtracted == int64_t(kThreads / 4) * kIterations,
+              "contended compare/subtract retries are exact");
+        bool published = true;
+        for (auto* table : {hot.data(), sink.data()})
+            for (int i = 0; i < (table == sink.data() ? 2 : 6); ++i) {
+                numeric::Sum wide;
+                published &= pass.Read(table + i, wide) && wide.Clamp() == table[i];
+            }
+        Check(published, "every native entry ends as its wide value, clamped");
+        Check(pass.End(), "contended pass ends representable");
+    }
     printf(
-        "income accumulator: 3.2 million mixed-sign worker iterations, drains, resets, CAS and address reuse; %d failures\n",
+        "income accumulator: 3.2 million mixed-sign worker iterations, drains, resets, CAS and address reuse; 16-thread contention; %d failures\n",
         failures);
     return failures ? 1 : 0;
 }

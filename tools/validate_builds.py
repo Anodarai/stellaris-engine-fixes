@@ -31,6 +31,7 @@ UNIT_TESTS = (
     'hooks_test',
     'shipmodifier_test',
     'factionapproval_test',
+    'armynames_test',
     'modifiercurve_test',
     'stockpiledecay_test',
     'headless_test',

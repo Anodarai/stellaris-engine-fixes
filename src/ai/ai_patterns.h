@@ -140,11 +140,11 @@ struct AiFixLocations {
     // have passed, which rebuilds the colonize data every month (made unconditional).
     uint8_t* expansionYears = nullptr;
 
-    // 2.12 AddQueuedShipsToOwned (CCountryAI::CreateNavyBuildData's count of queued ships): the
+    // 2.21 AddQueuedShipsToOwned (CCountryAI::CreateNavyBuildData's count of queued ships): the
     // `jle` that skips a queued ship whose bucket has none owned yet (made `js`).
     uint8_t* queuedOwnedTest = nullptr;
 
-    // 2.13 CAIInteriorMinister::RequestNewShipDesign: the call that fills the new design's sections
+    // 2.22 CAIInteriorMinister::RequestNewShipDesign: the call that fills the new design's sections
     // with seed 0, before the call with the AI's random seed (made a nop).
     uint8_t* sectionsSeedZeroCall = nullptr;
 
@@ -155,6 +155,18 @@ struct AiFixLocations {
     size_t weekCounter = 0, monthCounter = 0, yearCounter = 0; // CAICore: int days left
     uint8_t* savedRandomJumps[2] = {}; // CCountryAI::ReadMember: `jz` past storing random_count / random_seed
     uint8_t* useSavedRandom = nullptr; // &g_bUseSavedRandom (-loadrandomseed), which those test
+
+    // 2.24 NWarAI::CalcLeaveWarWillingness: the call CalcNumClaims(our diplomacy module, enemy,
+    // true) made for each country on the enemy side (redirected). It also sets nullCountry.
+    uint8_t* leaveClaimsCall = nullptr;
+    uint8_t* calcNumClaims = nullptr; // CDiplomacyCountryModule::CalcNumClaims(module, target, subjects)
+    size_t moduleOwner = 0;           // CDiplomacyCountryModule: CCountry* whose claims it counts
+    size_t countryDiplomacy = 0;      // CCountry: CDiplomacyCountryModule*
+    size_t moduleValidSlot = 0;       // the module's vtable: bool IsValid(module), byte offset
+
+    // 2.25 CCountryAI::RandomizePriority: the imm32 3 (Make friend) of the store that ends a lost
+    // Make rival priority (made 1, Neutrality).
+    uint8_t* rivalLostPriority = nullptr;
 };
 
 // BuildAndUpgradeDistrictsAndBuildings: prologue (21 bytes taken: 8 pushes and lea rbp), then the
@@ -667,6 +679,122 @@ inline bool LocateSavedRandom(const Image& img, AiFixLocations& out, std::string
     out.useSavedRandom = RelTarget(a + 2, a + 6);
     out.savedRandomJumps[0] = a + 6;
     out.savedRandomJumps[1] = b + 6;
+    return true;
+}
+
+// CalcLeaveWarWillingness's walk over the enemy side (4.6.1 Steam 140cb9570): each participant
+// resolved through the country database (r14) into rbp; the four misses (+3, +21, +40, +46) leave
+// rbp the null country and go to +51: mov r8b,1 / mov rdx,rbp / mov rcx,r12 (our diplomacy module)
+// / +60 call CalcNumClaims / add r15d,eax / the next participant; the loop's end reloads r14 and
+// rbp = the null country (+84). One match in every Windows build 4.5.2-4.6.1.
+constexpr char kLeaveWarClaims[] =
+    "4D 85 F6 74 ?? 44 8B 43 08 41 8B C0 25 FF FF FF 00 41 3B 46 20 73 ?? 8B C8 49 8B 46 18 48 03 C9 48 8B 54 C8 "
+    "08 48 85 D2 74 ?? 44 39 42 20 75 ?? 48 8B EA 41 B0 01 48 8B D5 49 8B CC E8 ?? ?? ?? ?? 44 03 F8 48 83 C3 18 48 "
+    "3B DF 74 ?? 4C 8B 35 ?? ?? ?? ?? 48 8B 2D ?? ?? ?? ?? EB";
+
+constexpr size_t kLeaveWarClaimsCall = 60;
+
+// Just before the walk, r12 = our module from its stack slot: [rsp+disp32] in 4.5, [rsp+disp8]
+// and a nop in 4.6.
+constexpr char kLeaveWarModuleLoad[] = "4C 8B A4 24 ?? ?? 00 00";
+constexpr char kLeaveWarModuleLoad460[] = "4C 8B 64 24 ?? 0F 1F 44 00 00";
+
+// Near the function's start, our country's diplomacy module checked through its vtable and kept
+// in that slot, else the null module: mov rcx,[country+X] (+3) / cmovz / add / mov [rsp+Y],rax /
+// mov rax,[rcx] / call [rax+valid] (+26) / test al,al / jz (+32) / mov rdx,[country+X] (+37) /
+// mov [rsp+slot],rdx (+45) / jmp / mov rax,[null module] / mov [rsp+slot],rax. Our country is rdi
+// in 4.5; rsi in 4.6, which keeps the module at [rsp+disp8].
+constexpr char kLeaveWarModule[] =
+    "48 8B 8F ?? ?? 00 00 0F 44 C2 49 03 C5 48 89 84 24 ?? ?? 00 00 48 8B 01 FF 90 ?? 00 00 00 84 C0 74 ?? 48 8B 97 "
+    "?? ?? 00 00 48 89 94 24 ?? ?? 00 00 EB ?? 48 8B 05 ?? ?? ?? ?? 48 89 84 24 ?? ?? 00 00";
+
+constexpr char kLeaveWarModule460[] =
+    "48 8B 8E ?? ?? 00 00 0F 44 C2 48 03 C7 48 89 84 24 ?? ?? 00 00 48 8B 01 FF 90 ?? 00 00 00 84 C0 74 ?? 48 8B 96 "
+    "?? ?? 00 00 48 89 54 24 ?? EB ?? 48 8B 05 ?? ?? ?? ?? 48 89 44 24 ??";
+
+constexpr size_t kLeaveWarModuleSearch = 0x1000; // the check is this close before the walk
+
+// CDiplomacyCountryModule::CalcNumClaims(module, target, subjects): the target's systems read,
+// then r15 = [rcx+owner] (+51), the country whose claims on them it counts.
+constexpr char kCalcNumClaims[] =
+    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 54 41 55 41 56 41 57 48 83 EC 40 48 8B 9A ?? ?? ?? ?? 33 F6 "
+    "48 63 82 ?? ?? ?? ?? 45 0F B6 E0 4C 8B 79 ?? 4C 8B F2 4C 8B E9";
+
+// 2.24
+inline bool LocateLeaveWarClaims(const Image& img, AiFixLocations& out, std::string& error) {
+    uint8_t* p = FindOne(img, "CalcLeaveWarWillingness' enemy claims", kLeaveWarClaims, error);
+    if (!p)
+        return false;
+    uint8_t* call = p + kLeaveWarClaimsCall;
+    uint8_t* claims = RelTarget(call + 1, call + 5);
+    auto nullCountry = reinterpret_cast<uint8_t**>(RelTarget(p + 87, p + 91));
+    for (size_t miss : {3, 21, 40, 46}) {
+        if (p + miss + 2 + static_cast<int8_t>(p[miss + 1]) != p + 51) {
+            error = "CalcLeaveWarWillingness: the enemy walk's misses go elsewhere";
+            return false;
+        }
+    }
+    if (!MatchAt(claims, Parse(kCalcNumClaims))) {
+        error = "CalcLeaveWarWillingness: the enemy walk calls something other than CalcNumClaims";
+        return false;
+    }
+    // r12, the call's module, comes from the slot the module check stores our module in.
+    const bool borealis = !MatchAt(p - 8, Parse(kLeaveWarModuleLoad));
+    if (borealis && !MatchAt(p - 10, Parse(kLeaveWarModuleLoad460))) {
+        error = "CalcLeaveWarWillingness: the enemy walk's module load not found";
+        return false;
+    }
+    const size_t slot = borealis ? p[-6] : static_cast<size_t>(Disp32(p - 4));
+    auto checks = FindAll(p - kLeaveWarModuleSearch, p, Parse(borealis ? kLeaveWarModule460 : kLeaveWarModule), 2);
+    if (checks.size() != 1) {
+        error = "CalcLeaveWarWillingness: our module's check not found";
+        return false;
+    }
+    uint8_t* m = checks[0];
+    // jz to the null module's load; the jmp before it and that load's store end where both meet.
+    const size_t nullLoad = borealis ? 48 : 51, joined = borealis ? 60 : 66;
+    const size_t stored = borealis ? m[45] : static_cast<size_t>(Disp32(m + 45));
+    const size_t storedNull = borealis ? m[59] : static_cast<size_t>(Disp32(m + 62));
+    if (Disp32(m + 3) != Disp32(m + 37) || m + 34 + static_cast<int8_t>(m[33]) != m + nullLoad ||
+        m + nullLoad + static_cast<int8_t>(m[nullLoad - 1]) != m + joined || stored != slot || storedNull != slot) {
+        error = "CalcLeaveWarWillingness: our module's check and the enemy walk don't agree";
+        return false;
+    }
+    if (out.nullCountry && out.nullCountry != nullCountry) {
+        error = "CalcLeaveWarWillingness: a null country other than the opportunist pass's";
+        return false;
+    }
+    out.leaveClaimsCall = call;
+    out.calcNumClaims = claims;
+    out.moduleOwner = claims[51];
+    out.countryDiplomacy = static_cast<size_t>(Disp32(m + 3));
+    out.moduleValidSlot = static_cast<size_t>(Disp32(m + 26));
+    out.nullCountry = nullCountry;
+    return true;
+}
+
+// CCountryAI::RandomizePriority, when the roll picked neither priority (4.6.1 Steam 140c896b0):
+// cmp old,2 (Make rival) / jnz / mov dword [priority+20h],3 (Make friend; imm32 at +10 in 4.5,
+// +13 in 4.6) / jmp past the final store's check / cmp old,3 (Make friend) / jnz / Make rival if
+// the roll < AI_PRIORITY_FRIEND_TO_RIVAL_CHANCE (a constant 5000 in 4.5), else 1 (Neutrality) /
+// mov [priority+20h],eax / cmp old,eax / jz. One match in every Windows build 4.5.2-4.6.1.
+constexpr char kRivalLost[] =
+    "83 FE 02 75 0B 41 C7 44 24 20 03 00 00 00 EB 27 83 FE 03 75 10 33 C0 41 81 F8 88 13 00 00 0F 9C C0 FF C0 EB 05 "
+    "B8 01 00 00 00 41 89 44 24 20 3B F0 0F 84";
+
+constexpr char kRivalLost460[] =
+    "83 FB 02 75 0E 48 8B 6C 24 48 C7 45 20 03 00 00 00 EB 29 83 FB 03 75 0F 33 C0 3B 15 ?? ?? ?? ?? 0F 9C C0 FF C0 "
+    "EB 05 B8 01 00 00 00 48 8B 6C 24 48 89 45 20 3B D8 0F 84";
+
+// 2.25
+inline bool LocateRivalPriority(const Image& img, AiFixLocations& out, std::string& error) {
+    auto hits = FindInCode(img, kRivalLost, 2);
+    auto hits460 = FindInCode(img, kRivalLost460, 2);
+    if (hits.size() + hits460.size() != 1) {
+        error = "RandomizePriority: expected one matching lost rival priority";
+        return false;
+    }
+    out.rivalLostPriority = hits460.empty() ? hits.front() + 10 : hits460.front() + 13;
     return true;
 }
 

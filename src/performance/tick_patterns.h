@@ -224,6 +224,81 @@ inline bool LocateFleetLoop(const Image& img, const TickPhaseCalls& phases, Flee
     return true;
 }
 
+// Frame checkpoints in the monthly update ([speed] smooth_monthly_update, re/monthly_update_461.md).
+// The tick that starts a month runs CGameState::MonthlyUpdate after the day's update; on the slow
+// 2450 save it takes 1.6 s, and the game's own checkpoints leave two long stretches without one:
+//
+// - NColonyUpdate::MonthlyUpdate ends with NPlanetJobs::UpdatePopJobs(&date, &span) twice in a row
+//   (when daily job updates are off, the default): 165 and 110 ms. Both return after their
+//   parallel-fors join; the function's static update data is idle between the two calls. All
+//   Windows builds 4.5.2-4.6.1. Steam 4.6.1: calls f688a9 and f688ce in f686c0.
+//     +0 mov rcx,[colonies+8]  ...  +32 call UpdatePopJobs  +37 the same span again  +69 call UpdatePopJobs
+// - 4.6.0+: near its end CGameState::MonthlyUpdate calls two managers' monthly updates back to back,
+//   the psionic auras' (whose type changes run script effects) and another that runs a parallel-for
+//   and then a serial pass; together 140 ms. Each restores CRandom::_InForbiddenZone and
+//   g_AllowGlobalGameStateAccess and joins its tasks before returning. Steam 4.6.1: calls 2fe5d4, 2fe5e7.
+//     +0 mov rsi,[r15+M]  +7 lea rcx,[rsi+A]  +14 call  +19 mov rcx,[r15+M]  +26 add rcx,B  +33 call
+constexpr char kMonthPopJobsCalls[] =
+    "48 8B ?? 08 48 8D 54 24 ?? 48 63 ?? 14 48 89 ?? 24 ?? 48 8D ?? 81 48 89 ?? 24 ?? 48 8D 4C 24 ?? E8 ?? ?? ?? ?? "
+    "48 8B ?? 08 48 8D 54 24 ?? 48 63 ?? 14 48 89 ?? 24 ?? 48 8D ?? 81 48 89 ?? 24 ?? 48 8D 4C 24 ?? E8";
+constexpr char kMonthManagerCalls[] =
+    "49 8B B7 ?? ?? 00 00 48 8D 8E ?? ?? 00 00 E8 ?? ?? ?? ?? 49 8B 8F ?? ?? 00 00 48 81 C1 ?? ?? 00 00 E8";
+
+struct MonthCheckpointCalls {
+    uint8_t* monthly = nullptr;       // CGameState::MonthlyUpdate
+    uint8_t* colonyMonthly = nullptr; // NColonyUpdate::MonthlyUpdate
+    uint8_t* popJobs[2] = {};         // E8 call sites of NPlanetJobs::UpdatePopJobs
+    uint8_t* managers[2] = {};        // E8 call sites of the two managers' monthly updates; null before 4.6.0
+};
+
+// End of the function at `fn` (its unwind records followed), searched up to `max` bytes; null if longer.
+inline uint8_t* FunctionEnd(const Image& img, uint8_t* fn, size_t max) {
+    for (uint8_t* p = fn; p < fn + max; p += 0x10)
+        if (FunctionStart(img, p, true) != fn)
+            return p;
+    return nullptr;
+}
+
+inline bool LocateMonthCheckpoints(const Image& img, const TickPhaseCalls& phases, MonthCheckpointCalls& out,
+                                   std::string& error) {
+    MonthCheckpointCalls r;
+    r.monthly = RelTarget(phases.monthly + 1, phases.monthly + 5);
+    uint8_t* monthlyEnd = FunctionEnd(img, r.monthly, 0x4000);
+    if (!monthlyEnd) {
+        error = "MonthlyUpdate: no end found";
+        return false;
+    }
+    uint8_t* jobs = FindOne(img, "NColonyUpdate::MonthlyUpdate's two UpdatePopJobs calls", kMonthPopJobsCalls, error);
+    if (!jobs)
+        return false;
+    r.popJobs[0] = jobs + 32;
+    r.popJobs[1] = jobs + 69;
+    const uint8_t* updatePopJobs = RelTarget(r.popJobs[0] + 1, r.popJobs[0] + 5);
+    // The same function, colony array (rcx from [reg+8]) and span on the stack both times.
+    if (RelTarget(r.popJobs[1] + 1, r.popJobs[1] + 5) != updatePopJobs ||
+        memcmp(jobs, jobs + 37, 32) != 0) {
+        error = "NColonyUpdate::MonthlyUpdate: the two UpdatePopJobs calls differ";
+        return false;
+    }
+    r.colonyMonthly = FunctionStart(img, jobs, true);
+    if (!r.colonyMonthly || !CallsWithin(img, r.monthly, size_t(monthlyEnd - r.monthly), r.colonyMonthly)) {
+        error = "the UpdatePopJobs calls are not in a function MonthlyUpdate calls";
+        return false;
+    }
+    auto managers = FindAll(r.monthly, monthlyEnd, Parse(kMonthManagerCalls), 2);
+    if (managers.size() > 1) {
+        error = "MonthlyUpdate: the managers' calls match more than once";
+        return false;
+    }
+    // Both read the same member of the game state (r15) for `this`.
+    if (managers.size() == 1 && Disp32(managers[0] + 3) == Disp32(managers[0] + 22)) {
+        r.managers[0] = managers[0] + 14;
+        r.managers[1] = managers[0] + 33;
+    }
+    out = r;
+    return true;
+}
+
 struct BenchControls {
     uint8_t* setSpeed = nullptr;
     uint8_t* setPaused = nullptr;

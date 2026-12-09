@@ -36,6 +36,7 @@ jobs:
             "build/hooks_test.exe"
             "build/shipmodifier_test.exe"
             "build/factionapproval_test.exe"
+            "build/armynames_test.exe"
             "build/modifiercurve_test.exe"
             "build/stockpiledecay_test.exe"
             "build/headless_test.exe"

@@ -609,6 +609,7 @@ void MaybeLogSummary() {
     LogAiDistanceStats();
     LogShipModifierStats();
     LogFactionApprovalStats();
+    LogArmyNameStats();
     LogIncomeStats();
     LogLexerStats();
     LogLogNewlinesStats();
@@ -624,6 +625,7 @@ void MaybeLogSummary() {
     LogStockpileDecayStats();
     LogStoreStats();
     LogStockpileStats();
+    LogIncomeProductionStats();
     LogAiFixStats();
     LogStarbasePerf();
 #endif
@@ -782,6 +784,7 @@ void Install(HMODULE self) {
     InstallAiDistance(self, img);
     InstallShipModifiers(self, img);
     InstallFactionApproval(self, img);
+    InstallArmyNames(self, img);
     // [numeric_fixes], with the AI's income target shortcut among them.
     InstallIncomeProduction(self, img);
     InstallIncomeArithmetic(self, img);

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "../core/locate.h"
+#include "armynames.h"
 
 namespace locate {
 
@@ -646,6 +647,122 @@ inline bool LocateLogNewlines(const Image& img, LogNewlinesLocations& out, std::
     out.exit = p + kLoopLen;
     out.stringDisp = p[0x93];
     out.stringReplace = RelTarget(p + 0x95, p + 0x99);
+    return true;
+}
+
+// --- Army names (fast_army_names) ----------------------------------------------------------------
+//
+// CNameListManager::TakeRandomArmyName and TakeSequentialArmyName (4.6.1 Steam 50c900, 50cdb0) build a
+// list of the hashes of the country's army names each time they name an army: for each owned army,
+// CPersistentName::Serialize(&army->_Name, &tmp), strlen of the text, PMurHash32(0, text, len), then
+// tmp is freed unless it is inline or its allocator kind is 1. The two calls are redirected to
+// armynames::Append's text in a reused buffer, handed back as a kind-1 CString, which nobody frees.
+// Steam 4.6.1: calls 50caaa and 50cfc7, Serialize 3eb130, SVariable::Serialize 3e7680.
+struct ArmyNameLocations {
+    uint8_t* serialize = nullptr;    // CPersistentName::Serialize(name, out)
+    uint8_t* varSerialize = nullptr; // CPersistentName::SVariable::Serialize(var, out)
+    uint8_t* sites[2] = {};          // the E8 calls of Serialize in the two loops
+    armynames::Layout layout;
+};
+
+// The call in each loop:
+//   +0 add rcx,imm32 (the army's name)  +7 lea rdx,[rbp+d8] (tmp)  +11 call Serialize
+//   +16 lea rdx,[rax+10h]  cmp qword [rdx+18h],10h  jb  mov rdx,[rdx]   (the text)
+constexpr char kArmyNameLoopCall[] =
+    "48 81 C1 ?? ?? 00 00 48 8D 55 ?? E8 ?? ?? ?? ?? 48 8D 50 10 48 83 7A 18 10 72 03 48 8B 12";
+// Then, after rax = -1 (6 or 7 bytes): strlen, and the hash call, Steam with xor ecx,ecx (seed 0) first;
+// the GOG builds' hash has the seed folded in.
+constexpr char kArmyNameLoopHash[] = "48 FF C0 80 3C 02 00 75 F7 44 8B C0";
+// Then the hash is moved out of eax (2 or 3 bytes) and tmp freed: cap at d8+28h, kind at d8, buffer
+// at d8+10h. Nothing else reads tmp.
+//   cmp qword [rbp+d8+28h],10h  jb  cmp dword [rbp+d8],1  je  mov rcx,[rbp+d8+10h]  call free
+constexpr char kArmyNameLoopFree[] = "48 83 7D ?? 10 72 0F 83 7D ?? 01 74 09 48 8B 4D ?? E8";
+
+// CPersistentName::Serialize, through the start of its variable loop (4.5.2-4.6.1):
+//   +27 lea rdx,[rcx+key+10h]  ... the out CString zeroed, kind 0, cap 0Fh ... strlen of the key, assign
+//   +83 mov r15,[rdi+data]  +87 movsxd rdi,dword [rdi+size]  +8B shl rdi,6 (0x40 a variable)
+constexpr char kNameSerialize[] =
+    "48 89 5C 24 20 48 89 54 24 10 55 56 57 41 54 41 55 41 56 41 57 48 83 EC ?? 48 8B F2 48 8B F9 "
+    "C7 44 24 20 00 00 00 00 48 8D 51 ?? 48 83 7A 18 10 72 03 48 8B 12 C7 06 00 00 00 00 "
+    "48 C7 46 08 00 00 00 00 48 C7 46 10 00 00 00 00 48 C7 46 20 00 00 00 00 48 C7 46 28 0F 00 00 00 "
+    "C6 46 10 00 49 C7 C0 FF FF FF FF 49 FF C0 42 80 3C 02 00 75 F6 48 8B CE E8 ?? ?? ?? ?? "
+    "41 B9 01 00 00 00 44 89 4C 24 20 4C 8B 7F ?? 48 63 7F ?? 48 C1 E7 06 49 03 FF";
+constexpr size_t kNameSerializeSize = 0x280;
+
+// CPersistentName::SVariable::Serialize, through its first calls (4.5.2-4.6.1):
+//   +2A mov rax,[rcx+value]  +2E lea rsi,[rcx+key]  test rax,rax  jz (no value)
+//   +3B lea rdx,[rbp+..]  mov rcx,rax  +42 call CPersistentName::Serialize
+//   +4A mov r8b,7  mov rdx,rsi  lea rcx,[rbp+..]  +54 call operator+(const CString&, char)
+constexpr char kVariableSerialize[] =
+    "48 89 5C 24 08 48 89 74 24 18 48 89 54 24 10 55 57 41 56 48 8D 6C 24 ?? 48 81 EC ?? ?? 00 00 "
+    "48 8B FA 45 33 F6 44 89 74 24 20 48 8B 41 ?? 48 8D 71 ?? 48 85 C0 0F 84 ?? ?? 00 00 "
+    "48 8D 55 ?? 48 8B C8 E8 ?? ?? ?? ?? 48 8B D8 41 B0 07 48 8B D6 48 8D 4D ?? E8";
+
+inline bool LocateArmyNames(const Image& img, ArmyNameLocations& out, std::string& error) {
+    ArmyNameLocations r;
+    uint8_t* v = FindOne(img, "CPersistentName::SVariable::Serialize", kVariableSerialize, error);
+    if (!v)
+        return false;
+    r.varSerialize = v;
+    r.serialize = RelTarget(v + 0x43, v + 0x47);
+    const Pattern namePattern = Parse(kNameSerialize);
+    bool inCode = false;
+    for (const auto& s : img.code)
+        inCode |= r.serialize >= s.begin && r.serialize + kNameSerializeSize <= s.end;
+    if (!inCode || !MatchAt(r.serialize, namePattern) ||
+        !CallsWithin(img, r.serialize, kNameSerializeSize, r.varSerialize)) {
+        error = "CPersistentName::Serialize: not the function reproduced";
+        return false;
+    }
+    r.layout.key = r.serialize[0x2A] - 0x10;
+    r.layout.varsData = r.serialize[0x86];
+    r.layout.varsSize = r.serialize[0x8A];
+    r.layout.varStride = 0x40;
+    r.layout.varValue = v[0x2D];
+    r.layout.varKey = v[0x31];
+    if (r.layout.varKey != r.layout.key) {
+        error = "CPersistentName::SVariable: its key is not where the name's is";
+        return false;
+    }
+
+    const Pattern hashPattern = Parse(kArmyNameLoopHash), freePattern = Parse(kArmyNameLoopFree);
+    const uint8_t* hash = nullptr;
+    int found = 0;
+    for (uint8_t* h : FindInCode(img, kArmyNameLoopCall, 16)) {
+        if (RelTarget(h + 12, h + 16) != r.serialize)
+            continue;
+        const uint8_t d8 = h[10];
+        const uint8_t* strlenLoop = nullptr;
+        for (int skip = 6; skip <= 7 && !strlenLoop; ++skip)
+            if (MatchAt(h + 30 + skip, hashPattern))
+                strlenLoop = h + 30 + skip;
+        if (!strlenLoop)
+            continue;
+        const uint8_t* call = strlenLoop + 12;
+        if (call[0] == 0x33 && call[1] == 0xC9)
+            call += 2;
+        if (call[0] != 0xE8)
+            continue;
+        const uint8_t* target = RelTarget(call + 1, call + 5);
+        const uint8_t* freeCheck = nullptr;
+        for (int skip = 2; skip <= 3 && !freeCheck; ++skip)
+            if (MatchAt(call + 5 + skip, freePattern))
+                freeCheck = call + 5 + skip;
+        if (!freeCheck || freeCheck[3] != static_cast<uint8_t>(d8 + 0x28) || freeCheck[9] != d8 ||
+            freeCheck[16] != static_cast<uint8_t>(d8 + 0x10) || (hash && target != hash))
+            continue;
+        if (found == 2) {
+            error = "the army name loops: more than two";
+            return false;
+        }
+        hash = target;
+        r.sites[found++] = h + 11;
+    }
+    if (found != 2) {
+        error = "the army name loops: " + std::to_string(found) + " found, 2 expected";
+        return false;
+    }
+    out = r;
     return true;
 }
 

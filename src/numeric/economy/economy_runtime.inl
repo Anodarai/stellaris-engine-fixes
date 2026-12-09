@@ -271,6 +271,18 @@ void LogStockpileStats() {
 
 incomelifetime::Locations g_incomeProduction;
 std::atomic<bool> g_incomeProductionFailed{false};
+devstats::Timer g_incomePassTime, g_incomeBeginTime, g_incomeEndTime; // outermost passes; their Begin and End
+#ifdef SEF_DEV_STATS
+std::atomic<uint64_t> g_incomeTables{0};
+bool TimedIncomeBegin(numericpatch::Context& c, const void* opaque) {
+    const LONGLONG start = devstats::Ticks();
+    const bool ok = incomelifetime::Begin(c, opaque);
+    g_incomeBeginTime.AddSince(start);
+    if (ok)
+        g_incomeTables = g_incomeProduction.pass.Tables();
+    return ok;
+}
+#endif
 using IncomePassFn = void(__fastcall*)();
 using IncomeDrainFn = void(__fastcall*)(uint8_t*, uint8_t*);
 using IncomeReadFn = int64_t*(__fastcall*)(uint8_t*, int64_t*, uint8_t*, void*);
@@ -284,11 +296,38 @@ template <int Kind> void __fastcall IncomeProductionPass() {
         for (auto& b : l.producers.blocks)
             b.failed = true;
     }
+    const LONGLONG start = devstats::Ticks();
     ++l.depth;
     reinterpret_cast<IncomePassFn>(l.originals[Kind])();
-    if (--l.depth == 0 && l.pass.Active() && !l.pass.End())
-        Log(LogLevel::Error, "income_production", "joined pass retained an unrepresentable undrained value");
+    if (--l.depth == 0) {
+        const LONGLONG ending = devstats::Ticks();
+        if (l.pass.Active() && !l.pass.End())
+            Log(LogLevel::Error, "income_production", "joined pass retained an unrepresentable undrained value");
+        g_incomeEndTime.AddSince(ending);
+        g_incomePassTime.AddSince(start);
+    }
 }
+
+#ifdef SEF_DEV_STATS
+void LogIncomeProductionStats() {
+    const auto t = g_incomePassTime.Take(), b = g_incomeBeginTime.Take(), e = g_incomeEndTime.Take();
+    uint64_t calls = 0, locked = 0, retries = 0, searches = 0;
+    for (auto& slot : incomeaccumulator::Pass::slots) {
+        calls += slot.calls.exchange(0);
+        locked += slot.locked.exchange(0);
+        retries += slot.retries.exchange(0);
+        searches += slot.tableSearches.exchange(0);
+    }
+    if (t.calls)
+        Log(LogLevel::Stats, "income_production",
+            "%llu production passes, %.1f ms, longest %.1f ms; Begin %.1f ms, End %.1f ms (last: %llu tables); "
+            "%llu full-stub operations, %llu locked, %llu exchange retries, %llu table searches",
+            t.calls, t.ms, t.maxUs / 1e3, b.ms, e.ms, static_cast<unsigned long long>(g_incomeTables.load()),
+            static_cast<unsigned long long>(calls),
+            static_cast<unsigned long long>(locked), static_cast<unsigned long long>(retries),
+            static_cast<unsigned long long>(searches));
+}
+#endif
 
 bool DrainIncome(uint8_t* source, uint8_t* destination, bool categorized, bool& writing) {
     try {
@@ -360,6 +399,10 @@ void InstallIncomeProduction(HMODULE self, const locate::Image& image) {
         Log(LogLevel::Error, "income_production", "%s; off", error.c_str());
         return;
     }
+#ifdef SEF_DEV_STATS
+    for (int i = 0; i < 2; ++i)
+        l.boundaries[i].handler = &TimedIncomeBegin;
+#endif
     BlockInstall blocks;
     for (size_t i = 0; i < l.producers.count; ++i)
         blocks.Add(l.producers.blocks[i]);

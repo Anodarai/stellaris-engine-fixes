@@ -4,7 +4,7 @@
 # Vanilla forceofwill.2006 runs on every on_leader_assigned / on_leader_unassigned of an Absolute
 # Xenophile country, admirals moved by fleet merges included, and removes and re-adds the country
 # modifier each time. Every re-add recomputes the country's whole modifier tree: on a 2450 save it was
-# a quarter to a third of all modifier recompute time.
+# a quarter to a third of all modifier recompute time (re/late_game_461.md section 5).
 #
 # Here 2006 remembers the multiplier it last applied (country variable sef_axeno_council) and only
 # re-adds the modifier when value:species_on_council differs from it. 2005 can add or remove the

@@ -1,6 +1,7 @@
-// Part of aifixes_runtime.inl: the fixes to the AI's war decisions (re/ai.md sections 2.2-2.4,
-// 2.19). The opportunist pass, the war distance malus, the truce divisor, wars the game's rules
-// forbid declaring (aiwarguard.h) and hostile bosses' threat (aibossthreat.h).
+// Part of aifixes_runtime.inl: the fixes to the AI's war and diplomacy decisions (re/ai.md
+// sections 2.2-2.4, 2.19, 2.24, 2.25). The opportunist pass, the war distance malus, the truce
+// divisor, wars the game's rules forbid declaring (aiwarguard.h), hostile bosses' threat
+// (aibossthreat.h), the claims in the leave-war desire and a lost rival priority.
 
 // ---- 2.3 The opportunist pass ------------------------------------------------------------------
 //
@@ -249,4 +250,87 @@ void InstallAiBossThreat(const locate::Image& img) {
         return;
     }
     Log(LogLevel::Info, "ai_boss_threat_floor", "hostile bosses count for at least their cached fleet power");
+}
+
+// ---- 2.24 The enemy's claims in the leave-war desire -------------------------------------------
+//
+// CalcLeaveWarWillingness adds LEAVE_WAR_DESIRE_PER_ENEMY_CLAIM "per each system claimed by the
+// enemy", but asks CalcNumClaims for OUR claims on each country of the enemy side. The redirected
+// call asks for that country's claims on us (and our subjects), through its diplomacy module
+// checked as CalcWarWillingness checks it for JOIN_WAR_DESIRE_PER_CLAIM. CalcNumClaims uses the
+// module only for its owner. The AI's worker threads run this too: no state but atomics.
+
+using CalcNumClaimsFn = int (*)(uint8_t* module, uint8_t* target, bool subjects);
+std::atomic<bool> g_leaveClaimsFailed{false};
+devstats::Counter g_leaveClaimsCalls{0}, g_leaveClaimsOurs{0}, g_leaveClaimsTheirs{0};
+
+enum class LeaveClaims { Game, Swapped, None };
+
+// Swapped: the enemy's module and our country for the call. None: the enemy has no claims (a
+// participant that no longer resolves, which the walk leaves as the null country, or one without
+// a valid module). Game: the game's own call (no owner, or a fault, after which only that).
+LeaveClaims LeaveClaimsArgs(uint8_t* ourModule, uint8_t* enemy, uint8_t** enemyModule, uint8_t** us) {
+    __try {
+        *us = *reinterpret_cast<uint8_t**>(ourModule + g_ai.moduleOwner);
+        if (!*us)
+            return LeaveClaims::Game;
+        if (enemy == *g_ai.nullCountry)
+            return LeaveClaims::None;
+        uint8_t* module = *reinterpret_cast<uint8_t**>(enemy + g_ai.countryDiplomacy);
+        if (!module)
+            return LeaveClaims::None;
+        using IsValidFn = bool (*)(uint8_t*);
+        auto isValid = *reinterpret_cast<IsValidFn*>(*reinterpret_cast<uint8_t**>(module) + g_ai.moduleValidSlot);
+        if (!isValid(module))
+            return LeaveClaims::None;
+        *enemyModule = module;
+        return LeaveClaims::Swapped;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_leaveClaimsFailed = true;
+        return LeaveClaims::Game;
+    }
+}
+
+int __fastcall LeaveWarClaimsHook(uint8_t* ourModule, uint8_t* enemy, bool subjects) {
+    const auto calcNumClaims = reinterpret_cast<CalcNumClaimsFn>(g_ai.calcNumClaims);
+    uint8_t* enemyModule = nullptr;
+    uint8_t* us = nullptr;
+    const LeaveClaims kind =
+        g_leaveClaimsFailed ? LeaveClaims::Game : LeaveClaimsArgs(ourModule, enemy, &enemyModule, &us);
+    if (kind == LeaveClaims::Game)
+        return calcNumClaims(ourModule, enemy, subjects);
+    const int claims = kind == LeaveClaims::Swapped ? calcNumClaims(enemyModule, us, subjects) : 0;
+#ifdef SEF_DEV_STATS
+    // What the game would have counted, for the summary.
+    g_leaveClaimsCalls.fetch_add(1, std::memory_order_relaxed);
+    g_leaveClaimsOurs.fetch_add(calcNumClaims(ourModule, enemy, subjects), std::memory_order_relaxed);
+    g_leaveClaimsTheirs.fetch_add(claims, std::memory_order_relaxed);
+#endif
+    return claims;
+}
+
+void InstallLeaveWarClaimsFix() {
+    if (!RedirectCall(g_ai.leaveClaimsCall, reinterpret_cast<const void*>(&LeaveWarClaimsHook))) {
+        Log(LogLevel::Error, "ai_leave_war_claims", "failed to redirect the call; off");
+        return;
+    }
+    Log(LogLevel::Info, "ai_leave_war_claims",
+        "on; the leave-war desire counts the enemy's claims on us (CalcNumClaims +%llX, module +0x%zx, "
+        "owner +0x%zx)",
+        Rva(g_ai.calcNumClaims), g_ai.countryDiplomacy, g_ai.moduleOwner);
+}
+
+// ---- 2.25 A lost rival priority ----------------------------------------------------------------
+//
+// RandomizePriority: when the roll keeps neither priority, a lost Make rival became Make friend
+// (3), so a rival never went back to Neutrality. It becomes Neutrality (1), as a lost Make friend
+// does on most rolls; a later roll can still pick Make friend.
+
+void InstallRivalPriorityFix() {
+    const uint8_t neutrality = 1;
+    if (!WriteCode(g_ai.rivalLostPriority, &neutrality, 1)) {
+        Log(LogLevel::Error, "ai_rival_priority", "failed to patch; off");
+        return;
+    }
+    Log(LogLevel::Info, "ai_rival_priority", "on; a lost Make rival priority becomes Neutrality, not Make friend");
 }

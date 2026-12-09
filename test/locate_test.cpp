@@ -340,6 +340,17 @@ int main(int argc, char** argv) {
             printf("MicroUpdate fleet loop: targeting call +%llX, MicroUpdateSerial call +%llX\n",
                    rva(loop.targetsCall), rva(loop.serialCall));
         }
+        locate::MonthCheckpointCalls month;
+        if (!locate::LocateMonthCheckpoints(img, phases, month, error)) {
+            printf("FAIL monthly checkpoints: %s\n", error.c_str());
+            ++failures;
+        } else {
+            printf("monthly checkpoints: MonthlyUpdate +%llX, colony monthly +%llX, UpdatePopJobs calls +%llX +%llX, "
+                   "manager calls %s +%llX +%llX\n",
+                   rva(month.monthly), rva(month.colonyMonthly), rva(month.popJobs[0]), rva(month.popJobs[1]),
+                   month.managers[0] ? "(4.6+)" : "(none)", month.managers[0] ? rva(month.managers[0]) : 0ull,
+                   month.managers[1] ? rva(month.managers[1]) : 0ull);
+        }
     }
     locate::BenchControls controls;
     if (!locate::LocateBenchControls(img, bench, controls, error)) {
@@ -543,6 +554,19 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Every Windows build 4.5.2-4.6.1.
+    locate::ArmyNameLocations armyNames;
+    if (!locate::LocateArmyNames(img, armyNames, error)) {
+        printf("FAIL army names: %s\n", error.c_str());
+        ++failures;
+    } else {
+        const auto& l = armyNames.layout;
+        printf("located the army name loops: calls +%llX +%llX, Serialize +%llX, SVariable::Serialize +%llX; key +0x%X, "
+               "variables +0x%X/+0x%X, value +0x%X\n",
+               rva(armyNames.sites[0]), rva(armyNames.sites[1]), rva(armyNames.serialize), rva(armyNames.varSerialize),
+               l.key, l.varsData, l.varsSize, l.varValue);
+    }
+
     uint8_t* focusCheck = empirefocus::LocateCardCheck(img, error);
     if (!focusCheck) {
         printf("FAIL empire focus card check: %s\n", error.c_str());
@@ -632,6 +656,8 @@ int main(int argc, char** argv) {
         {"the construction ship's range", locate::LocateStationRange},
         {"the survey blacklist's clear", locate::LocateSurveyBlacklist},
         {"the unassigned fleet walk", locate::LocateFleetWalk},
+        {"the leave-war claims call", locate::LocateLeaveWarClaims},
+        {"the lost rival priority", locate::LocateRivalPriority},
     };
     for (auto& part : aiParts) {
         if (!part.locate(img, ai, error)) {
@@ -752,6 +778,12 @@ int main(int argc, char** argv) {
     expect("saved random_count jump", rva(ai.savedRandomJumps[0]), 0xb77b02);
     expect("saved random_seed jump", rva(ai.savedRandomJumps[1]), 0xb77b41);
     expect("g_bUseSavedRandom", rva(ai.useSavedRandom), 0x3114e38);
+    expect("leave-war claims call", rva(ai.leaveClaimsCall), 0xbab9b1);
+    expect("CalcNumClaims", rva(ai.calcNumClaims), 0x6a6b30);
+    expect("diplomacy module owner", ai.moduleOwner, 0x10);
+    expect("country diplomacy module", ai.countryDiplomacy, 0x2a90);
+    expect("diplomacy module IsValid slot", ai.moduleValidSlot, 0x80);
+    expect("lost rival priority", rva(ai.rivalLostPriority), 0xb7d436);
 
     locate::LexerLocations lexer;
     if (!locate::LocateLexer(img, lexer, error)) {

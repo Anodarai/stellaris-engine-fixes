@@ -21,7 +21,7 @@ correctly in a running campaign.
   [Script storage](docs/script-storage.md) · [Development](docs/development.md) ·
   [Benchmarks](BENCHMARKS.md)
 
-Features marked **NEW** were added in **v0.4.1**, which also adds **Stellaris 4.6.1** support.
+Features marked **NEW** were added in **v0.4.2**. Stellaris 4.6.1 support arrived in v0.4.1.
 
 ---
 
@@ -29,7 +29,7 @@ Features marked **NEW** were added in **v0.4.1**, which also adds **Stellaris 4.
 
 - **Outliner natural sorting** — Sorts fleets and megastructures naturally by name ("Fleet 2"
   before "Fleet 10").
-- **Wars in the outliner** (`outliner_wars`) **NEW** — A live Wars group showing war exhaustion,
+- **Wars in the outliner** (`outliner_wars`) — A live Wars group showing war exhaustion,
   active and recent battles, incoming enemy fleets, invasions, occupations and unheld claims, plus a
   Hostile block for pirates, monsters and crises. ([more](docs/DETAILS.md#wars-in-the-outliner))
 - **Contacts scroll & return** (`remember_contacts_scroll`) — Keeps the scroll position and returns
@@ -58,23 +58,25 @@ None of these change simulation results. See [BENCHMARKS.md](BENCHMARKS.md) for 
 - **File, token & reference caches** (`fast_file_lookups`, `fast_token_rebuild`,
   `fast_deferred_unregister`, `skip_modifier_docs`) — Cuts modded startup time by more than half.
 - **Modifier & startup indexes** (`fast_modifier_lookup`, `fast_startup_lookups`,
-  `fast_script_reader`, `fast_log_newlines`) **NEW** — Indexed modifier, trait, static modifier and
+  `fast_script_reader`, `fast_log_newlines`) — Indexed modifier, trait, static modifier and
   `@variable` lookups, single-pass `$ARGUMENT$` substitution, and linear log newlines.
-- **Fast save serialization** (`fast_save_format`, `fast_save_writer`) **NEW** — A direct save
+- **Fast save serialization** (`fast_save_format`, `fast_save_writer`) — A direct save
   writer and integer formatting that produce byte-identical saves, cutting autosave hitches nearly
   in half.
 
 **Simulation & UI**
 - **mimalloc allocator** (`[mimalloc]`) — Replaces the game's CRT heap with mimalloc 3.6.1.
-- **Tick pacing & smoother wars** (`batch_ticks`, `in_tick_frame_ms`, `smooth_fleet_loop` **NEW**,
-  `batch_sidebar_layout`) — Runs 10-tick days in 2 frames, lets the game draw between fleets during
-  long combat ticks, and lays out the left sidebar once per rebuild.
+- **Tick pacing & smoother wars** (`batch_ticks`, `in_tick_frame_ms`, `smooth_fleet_loop`,
+  `smooth_monthly_update` **NEW**, `batch_sidebar_layout`) — Runs 10-tick days in 2 frames, lets the
+  game draw between fleets during long combat ticks and between the month start's long steps, and lays
+  out the left sidebar once per rebuild.
 - **Simulation hot-path caches** (`skip_empty_combat_entries`, `fast_intel_lookup`,
-  `mega_afford_cache`, `fast_income_target`, `ai_distance_cache` **NEW**, `fast_ship_modifiers`
-  **NEW**, `fast_faction_approval` **NEW**) — Skips empty combat records, caches AI pathfinding
-  distances, searches ship modifiers in one SIMD pass and reads faction approval in place.
+  `mega_afford_cache`, `fast_income_target`, `ai_distance_cache`, `fast_ship_modifiers`,
+  `fast_faction_approval`, `fast_army_names` **NEW**) — Skips empty combat records, caches AI
+  pathfinding distances, searches ship modifiers in one SIMD pass, reads faction approval in place and
+  builds army names without temporary strings.
 - **Design upkeep & GUI caches** (`design_upkeep_once`, `latest_design_cache`, `ui_power_cache`,
-  `fleet_upgrade_cache`, `cursor_path_cache`, `tooltip_cache`) **NEW** — Computes design upkeep
+  `fleet_upgrade_cache`, `cursor_path_cache`, `tooltip_cache`) — Computes design upkeep
   multipliers once per category and caches display-only UI queries.
 - **Benchmarking & headless mode** (`sef_bench`, `[headless]`) — In-game measurement and a
   no-render runner for benchmarks. ([more](docs/DETAILS.md#console-commands-headless--diagnostics))
@@ -89,9 +91,10 @@ empires play and are part of the multiplayer checksum.
   `expansion_refresh_monthly`, `colonizer_idle_days`, `constructor_idle_days`,
   `survey_blacklist_monthly`.
 - **War & fleets:** `opportunist_wars`, `war_distance_slope`, `war_plan_check`,
-  `boss_threat_floor`, `truce_war_divisor`, `unassigned_fleets_all`.
+  `boss_threat_floor`, `truce_war_divisor`, `unassigned_fleets_all`,
+  `leave_war_enemy_claims` **NEW**, `rival_priority_to_neutral` **NEW**.
 - **Determinism & ships:** `ai_schedule_from_date`, `ai_random_from_save`,
-  `navy_count_queued_new_ships` **NEW**, `ai_design_random_sections` **NEW** *(experimental, off by default)*.
+  `navy_count_queued_new_ships`, `ai_design_random_sections` *(experimental, off by default)*.
 
 ---
 
@@ -104,12 +107,12 @@ values are unchanged; results differ only where the game's own arithmetic overfl
   `income_target_arithmetic`.
 - **Fleets, diplomacy & display:** `fleet_power_arithmetic`, `fleet_stat_arithmetic`,
   `diplomatic_weight_arithmetic`, `fixed_point_conversion`, `military_power_display`.
-- **Script math** (`script_math_remainder`) **NEW** — `@[ x % 0 ]` gives `0` instead of crashing
+- **Script math** (`script_math_remainder`) — `@[ x % 0 ]` gives `0` instead of crashing
   the game while it loads.
 
 ---
 
-## Fleet Automation (`[fleet_automation]`, on by default) **NEW** *(4.6.0+)*
+## Fleet Automation (`[fleet_automation]`, on by default) *(4.6.0+)*
 
 Adds toggles to the game's fleet automation settings. They start unchecked on each fleet.
 ([more](docs/DETAILS.md#fleet-automation))
@@ -124,18 +127,18 @@ Adds toggles to the game's fleet automation settings. They start unchecked on ea
 
 ## Gameplay, Galaxy, Achievements & Modding (off by default)
 
-- **Stockpile decay** (`[gameplay] stockpile_decay`) **NEW** — Stockpiles may exceed their cap;
+- **Stockpile decay** (`[gameplay] stockpile_decay`) — Stockpiles may exceed their cap;
   the excess decays daily and is gone by the 30th. ([more](docs/DETAILS.md#gameplay-options))
-- **Multiplicative modifiers** (`[gameplay] multiplicative_modifiers`) **NEW** — Listed modifier
+- **Multiplicative modifiers** (`[gameplay] multiplicative_modifiers`) — Listed modifier
   keys combine as `(1+a)(1+b)-1` instead of adding up. ([more](docs/DETAILS.md#gameplay-options))
-- **Empire focus off** (`[gameplay] disable_empire_focus`) **NEW** — Focus cards are never
+- **Empire focus off** (`[gameplay] disable_empire_focus`) — Focus cards are never
   achieved, which also skips their daily checks.
-- **Modifier cascade gate** (`[gameplay] modifier_cascade_gate`) **NEW** — Skips cascading
+- **Modifier cascade gate** (`[gameplay] modifier_cascade_gate`) — Skips cascading
   country and relay modifier updates to children when the rebuilt parent is unchanged.
 - **Spawned systems** (`[galaxy] spawn_lane_clearance`, `fast_hyperlane_distances`) — Hyperlanes of
   systems created by `spawn_system` cross no other lane; the distance table is updated instead of
   rebuilt.
-- **Achievements with mods** (`[achievements] allow_modded`) **NEW** — Achievements can be earned
+- **Achievements with mods** (`[achievements] allow_modded`) — Achievements can be earned
   with a modified checksum; the checksum multiplayer compares is unchanged.
 - **Script storage** (`[script_storage]`, on) — Global and per-save stores in `sefdata\` through
   `log = "@sef:..."`. ([reference](docs/script-storage.md))

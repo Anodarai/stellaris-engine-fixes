@@ -24,6 +24,10 @@ struct Block {
     size_t ripOperand = 0;
     // Reviewed short conditional branch in a displaced entry (zero means none).
     size_t shortBranch = 0;
+    // Optional machine code run first, at the start of the stub; it leaves through its own jump
+    // or through the rel32 at `prefixGenericRel`, which Prepare points at the generic stub after it.
+    std::vector<uint8_t> prefix;
+    size_t prefixGenericRel = 0;
     std::atomic<bool> failed{false};
 };
 inline bool __fastcall Dispatch(Context* context, Block* block) {
@@ -126,6 +130,16 @@ inline bool Prepare(Block& block, uint8_t* stub, size_t capacity, std::vector<ui
         (block.ripOperand || block.shortBranch + 2 > block.stolen || (block.at[block.shortBranch] & 0xf0) != 0x70))
         return false;
     auto code = Emit(block);
+    if (!block.prefix.empty()) {
+        const size_t size = block.prefix.size();
+        if (block.prefixGenericRel + 4 > size)
+            return false;
+        code.b.insert(code.b.begin(), block.prefix.begin(), block.prefix.end());
+        int32_t generic = static_cast<int32_t>(size - (block.prefixGenericRel + 4));
+        memcpy(code.b.data() + block.prefixGenericRel, &generic, 4);
+        if (code.relocation)
+            code.relocation += size;
+    }
     if (code.relocation) {
         auto target = locate::RelTarget(block.at + block.ripOperand, block.at + block.ripOperand + 4);
         intptr_t rel = reinterpret_cast<intptr_t>(target) - reinterpret_cast<intptr_t>(stub + code.relocation + 4);

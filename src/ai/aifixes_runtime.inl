@@ -24,6 +24,10 @@
 //   unassigned_fleets_all  2.20  the weekly pass over unassigned fleets no longer stops at a fleet with no ships or no system
 //   war_plan_check         2.19  a war the game's rules forbid declaring is neither prepared nor kept in preparation
 //   boss_threat_floor      2.19  a hostile boss counts for its cached fleet power when that exceeds BOSS_MILITARY_POWER
+//   navy_count_queued_new_ships  2.21  queued ships count toward their size also before the first is finished
+//   ai_design_random_sections  2.22  an AI design's sections are picked at random, not with a fixed seed
+//   leave_war_enemy_claims  2.24  the leave-war desire counts the enemy's claims on us, not ours on the enemy
+//   rival_priority_to_neutral  2.25  a lost Make rival priority becomes Neutrality, not Make friend
 
 locate::AiFixLocations g_ai;
 bool g_aiDefinesWanted = false; // log the defines the war distance and truce fixes use, once loaded
@@ -66,6 +70,10 @@ void LogAiFixStats() {
         Log(LogLevel::Stats, "ai_opportunist", "checks=%llu enemies_counted=%llu faulted=%d", calls,
             g_opportunistAdded.load(), g_opportunistFailed.load());
     }
+    if (uint64_t calls = g_leaveClaimsCalls.load()) {
+        Log(LogLevel::Stats, "ai_leave_war_claims", "enemies=%llu enemy_claims=%llu (the game counted ours: %llu) faulted=%d",
+            calls, g_leaveClaimsTheirs.load(), g_leaveClaimsOurs.load(), g_leaveClaimsFailed.load());
+    }
 }
 #endif
 
@@ -86,9 +94,11 @@ void InstallAiFixes(HMODULE self, const locate::Image& img) {
     bool fleetWalk = AiIni(self, "unassigned_fleets_all") != 0;
     bool queued = AiIni(self, "navy_count_queued_new_ships") != 0;
     bool sections = AiIni(self, "ai_design_random_sections") != 0;
+    bool leaveClaims = AiIni(self, "leave_war_enemy_claims") != 0;
+    bool rivalLost = AiIni(self, "rival_priority_to_neutral") != 0;
     if (!plan && !opportunist && !distance && !warGuard && !bossThreat && truce <= 0 && !expansion && !schedule &&
         !random && !skip && colonizer <= 0 && constructor <= 0 && !blacklist && !fleetWalk && !queued &&
-        !sections) {
+        !sections && !leaveClaims && !rivalLost) {
         Log(LogLevel::Info, "ai_fixes", "all off ([ai_fixes] in stellaris-engine-fixes.ini)");
         return;
     }
@@ -121,6 +131,10 @@ void InstallAiFixes(HMODULE self, const locate::Image& img) {
         InstallAiBossThreat(img);
     if (truce > 0 && find("truce divisor", locate::LocateTruce))
         InstallTruceFix(truce);
+    if (leaveClaims && find("leave-war claims", locate::LocateLeaveWarClaims))
+        InstallLeaveWarClaimsFix();
+    if (rivalLost && find("rival priority", locate::LocateRivalPriority))
+        InstallRivalPriorityFix();
     if (expansion && find("expansion lists", locate::LocateExpansionRefresh))
         InstallExpansionFix();
     if (queued && find("queued ships", locate::LocateQueuedShips))

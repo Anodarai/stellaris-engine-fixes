@@ -243,6 +243,9 @@ void GapBench(bool start) {
         Log(LogLevel::Stats, "frame_gaps", "smooth_fleet_loop: %llu checks, %llu frames drawn (counted since start)",
             static_cast<unsigned long long>(g_fleetLoopChecks.load()),
             static_cast<unsigned long long>(g_fleetLoopFrames.load()));
+    if (g_nextMonthPopJobs[0])
+        Log(LogLevel::Stats, "frame_gaps", "smooth_monthly_update: %llu checks, %llu frames drawn (counted since start)",
+            static_cast<unsigned long long>(g_monthChecks.load()), static_cast<unsigned long long>(g_monthFrames.load()));
     LogFrameTimes("RenderFrame inside ticks", *inTickFrames);
     LogFrameTimes("RenderFrame between commands", *betweenCommandFrames);
     // Gaps over 20 ms, by the phase that took most of the gap.

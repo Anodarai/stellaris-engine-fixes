@@ -29,6 +29,7 @@ struct PacingSettings {
     int inTickFrameMs = 0; // 0: the game's own rate
     bool batchTicks = true;
     bool smoothFleetLoop = false; // a frame checkpoint after each fleet in MicroUpdate's serial loop
+    bool smoothMonthlyUpdate = false; // frame checkpoints after the month tick's long frame-less calls
 };
 PacingSettings g_pacing;
 LONGLONG g_minFrameGap = 0; // in_tick_frame_ms in QPC ticks
@@ -866,31 +867,55 @@ using RenderIfNeededFn = void(__fastcall*)(uint8_t* state, uint64_t force);
 FleetSerialFn g_origFleetSerial = nullptr;
 RenderIfNeededFn g_renderIfNeeded = nullptr;
 uint8_t** g_currentIdler = nullptr;
-LONGLONG g_fleetLoopGate = 0; // QPC ticks since the last frame before asking the game
+LONGLONG g_checkpointGate = 0; // QPC ticks since the last frame before asking the game (4 ms)
 devstats::Counter g_fleetLoopChecks, g_fleetLoopFrames;
+
+enum class Checkpoint { Skipped, NotDue, Drawn };
+
+// A frame checkpoint added between two steps of a tick: the game's own RenderFrameIfNeeded (the
+// function HandleTurnTick calls between its phases, with all of the game's gates: smoothing on, in a
+// tick, a frame due), asked only on the main thread inside a tick, outside a frame, when frames are
+// drawn (not headless), in single player, and at least g_checkpointGate after the last frame began.
+Checkpoint CheckpointFrame(LONGLONG now) {
+    if (!g_inTurnTick || g_renderDepth != 0 || !g_hubs.ShouldRenderFrame() ||
+        GetCurrentThreadId() != g_mainThread || now - g_lastFrame < g_checkpointGate)
+        return Checkpoint::Skipped;
+    uint8_t* idler = *g_currentIdler;
+    uint8_t* state = *g_bench.gameState;
+    if (!idler || !state || idler[g_bench.idlerMultiplayer])
+        return Checkpoint::Skipped;
+    const LONGLONG before = g_lastFrame;
+    g_renderIfNeeded(state, 0);
+    return g_lastFrame != before ? Checkpoint::Drawn : Checkpoint::NotDue;
+}
+
+bool ResolveCheckpointFrame(const locate::TickPhaseCalls& phases) {
+    g_renderIfNeeded = reinterpret_cast<RenderIfNeededFn>(phases.renderIfNeeded);
+    g_currentIdler = reinterpret_cast<uint8_t**>(locate::RelTarget(g_bench.renderFrame + 29, g_bench.renderFrame + 33));
+    g_checkpointGate = g_qpcFreq.QuadPart * 4 / 1000;
+    return g_renderIfNeeded && g_currentIdler;
+}
 
 uint64_t __fastcall FleetSerialHook(uint8_t* fleet, void* participants) {
     const uint64_t result = g_origFleetSerial(fleet, participants);
-    if (!g_inTurnTick || g_renderDepth != 0 || !g_hubs.ShouldRenderFrame() ||
-        GetCurrentThreadId() != g_mainThread)
-        return result;
     // Ask the game at most once per millisecond: its own gate (the refresh interval) is usually
     // longer than ours, and one fleet takes microseconds.
     static LONGLONG nextCheck = 0;
     const LONGLONG now = Now();
-    if (now - g_lastFrame < g_fleetLoopGate || now < nextCheck)
+    if (now < nextCheck)
         return result;
-    uint8_t* idler = *g_currentIdler;
-    uint8_t* state = *g_bench.gameState;
-    if (!idler || !state || idler[g_bench.idlerMultiplayer])
-        return result;
-    ++g_fleetLoopChecks;
-    const LONGLONG before = g_lastFrame;
-    g_renderIfNeeded(state, 0); // the game's gates: smoothing on, in a tick, a frame due
-    if (g_lastFrame != before)
+    switch (CheckpointFrame(now)) {
+    case Checkpoint::Drawn:
+        ++g_fleetLoopChecks;
         ++g_fleetLoopFrames;
-    else
+        break;
+    case Checkpoint::NotDue:
+        ++g_fleetLoopChecks;
         nextCheck = now + g_qpcFreq.QuadPart / 1000;
+        break;
+    case Checkpoint::Skipped:
+        break;
+    }
     return result;
 }
 
@@ -902,10 +927,8 @@ void InstallSmoothFleetLoop(const locate::Image& img) {
         Log(LogLevel::Error, "smooth_fleet_loop", "%s; off", error.c_str());
         return;
     }
-    g_renderIfNeeded = reinterpret_cast<RenderIfNeededFn>(phases.renderIfNeeded);
-    g_currentIdler = reinterpret_cast<uint8_t**>(locate::RelTarget(g_bench.renderFrame + 29, g_bench.renderFrame + 33));
+    ResolveCheckpointFrame(phases);
     g_origFleetSerial = reinterpret_cast<FleetSerialFn>(locate::RelTarget(loop.serialCall + 1, loop.serialCall + 5));
-    g_fleetLoopGate = g_qpcFreq.QuadPart * 4 / 1000;
     if (!RedirectCall(loop.serialCall, &FleetSerialHook)) {
         Log(LogLevel::Error, "smooth_fleet_loop", "could not redirect MicroUpdateSerial; off");
         return;
@@ -914,12 +937,91 @@ void InstallSmoothFleetLoop(const locate::Image& img) {
         Rva(loop.serialCall));
 }
 
+// [speed] smooth_monthly_update: the month's first tick (1.2-1.6 s on late 2450 saves) has stretches
+// the game draws no frame in: its two job reassignment passes (165 and 110 ms) and, on 4.6.0+, the
+// psionic auras' and another manager's monthly updates (140 ms together). A frame may be drawn
+// after each of those calls returns, where their parallel-fors have joined, their global guards are
+// restored and nothing they keep is half built; the game itself draws from the same functions in
+// the same state (before MonthlySerialUpdate, and between countries and colonies). Frames post
+// commands and never run job assignment, so the simulation computes the same. Single player only.
+// See re/monthly_update_461.md.
+using MonthPopJobsFn = void(__fastcall*)(void* date, void* colonies);
+using MonthManagerFn = void(__fastcall*)(void* manager);
+MonthPopJobsFn g_nextMonthPopJobs[2] = {};
+MonthManagerFn g_nextMonthManager[2] = {};
+devstats::Counter g_monthChecks, g_monthFrames;
+
+void MonthCheckpoint() {
+    switch (CheckpointFrame(Now())) {
+    case Checkpoint::Drawn:
+        ++g_monthFrames;
+        [[fallthrough]];
+    case Checkpoint::NotDue:
+        ++g_monthChecks;
+        break;
+    case Checkpoint::Skipped:
+        break;
+    }
+}
+
+template <int N>
+void __fastcall MonthPopJobsHook(void* date, void* colonies) {
+    g_nextMonthPopJobs[N](date, colonies);
+    MonthCheckpoint();
+}
+
+template <int N>
+void __fastcall MonthManagerHook(void* manager) {
+    g_nextMonthManager[N](manager);
+    MonthCheckpoint();
+}
+
+void InstallSmoothMonthlyUpdate(const locate::Image& img) {
+    std::string error;
+    locate::TickPhaseCalls phases;
+    locate::MonthCheckpointCalls calls;
+    if (!locate::LocateTickPhases(g_bench, phases, error) || !locate::LocateMonthCheckpoints(img, phases, calls, error)) {
+        Log(LogLevel::Error, "smooth_monthly_update", "%s; off", error.c_str());
+        return;
+    }
+    if (!ResolveCheckpointFrame(phases)) {
+        Log(LogLevel::Error, "smooth_monthly_update", "the game's frame check was not found; off");
+        return;
+    }
+    const uint32_t group = g_hooks.BeginGroup("smooth_monthly_update");
+    bool ok = RegisterCallHook("smooth_monthly_update", calls.popJobs[0], reinterpret_cast<void*>(&MonthPopJobsHook<0>),
+                               reinterpret_cast<void**>(&g_nextMonthPopJobs[0]), hooks::Role::Around, hooks::kFlagNone,
+                               0, group) &&
+              RegisterCallHook("smooth_monthly_update", calls.popJobs[1], reinterpret_cast<void*>(&MonthPopJobsHook<1>),
+                               reinterpret_cast<void**>(&g_nextMonthPopJobs[1]), hooks::Role::Around, hooks::kFlagNone,
+                               0, group);
+    if (ok && calls.managers[0]) {
+        ok = RegisterCallHook("smooth_monthly_update", calls.managers[0], reinterpret_cast<void*>(&MonthManagerHook<0>),
+                              reinterpret_cast<void**>(&g_nextMonthManager[0]), hooks::Role::Around, hooks::kFlagNone, 0,
+                              group) &&
+             RegisterCallHook("smooth_monthly_update", calls.managers[1], reinterpret_cast<void*>(&MonthManagerHook<1>),
+                              reinterpret_cast<void**>(&g_nextMonthManager[1]), hooks::Role::Around, hooks::kFlagNone, 0,
+                              group);
+    }
+    if (!ok) {
+        g_hooks.AbortGroup(group);
+        Log(LogLevel::Error, "smooth_monthly_update", "could not redirect the monthly calls; off");
+        return;
+    }
+    Log(LogLevel::Info, "smooth_monthly_update",
+        "on: a frame may be drawn after the colony update's job passes (calls +%llX, +%llX)%s", Rva(calls.popJobs[0]),
+        Rva(calls.popJobs[1]),
+        calls.managers[0] ? " and after the psionic auras' and the next manager's monthly updates" : "");
+}
+
 // [speed] of stellaris-engine-fixes.ini next to this DLL; the defaults when it is missing.
 void ReadPacingSettings(HMODULE self) {
     int ms = IniInt(self, "speed", "in_tick_frame_ms", g_pacing.inTickFrameMs);
     g_pacing.inTickFrameMs = (std::max)(0, (std::min)(ms, 1000));
     g_pacing.batchTicks = IniOn(self, "speed", "batch_ticks", g_pacing.batchTicks);
     g_pacing.smoothFleetLoop = IniOnLogged(self, "speed", "smooth_fleet_loop", false, "smooth_fleet_loop");
+    g_pacing.smoothMonthlyUpdate =
+        IniOnLogged(self, "speed", "smooth_monthly_update", false, "smooth_monthly_update");
 }
 
 void ArmAutoBench(HMODULE self, const locate::Image& img) {
@@ -1057,7 +1159,7 @@ void InstallBench(HMODULE self, const locate::Image& img) {
                               groupId)) {
             g_hooks.AbortGroup(groupId);
             Log(LogLevel::Error, "ticks", "failed to hook %s; tick pacing and the sef_bench command are off", h.what);
-            g_pacing = PacingSettings{0, false, false};
+            g_pacing = PacingSettings{0, false, false, false};
             return;
         }
     }
@@ -1071,6 +1173,8 @@ void InstallBench(HMODULE self, const locate::Image& img) {
     g_minFrameGap = g_qpcFreq.QuadPart * g_pacing.inTickFrameMs / 1000;
     if (g_pacing.smoothFleetLoop)
         InstallSmoothFleetLoop(img);
+    if (g_pacing.smoothMonthlyUpdate)
+        InstallSmoothMonthlyUpdate(img);
     ArmAutoBench(self, img);
     Log(LogLevel::Info, "ticks",
         "hooks installed; frames inside ticks %s%d ms, tick batching at the fastest speed %s; console command sef_bench",

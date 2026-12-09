@@ -69,6 +69,8 @@ CASES = (
     Case("speed", "fast_ship_modifiers", component="ship_modifiers", on_message="hooks installed"),
     Case("speed", "fast_faction_approval", component="faction_approval", on_message="hooks installed"),
     Case("speed", "smooth_fleet_loop", component="smooth_fleet_loop", on_message="on:"),
+    Case("speed", "smooth_monthly_update", component="smooth_monthly_update", on_message="on:"),
+    Case("speed", "fast_army_names", component="army_names", on_message="on:"),
     Case("speed", "fast_income_target", component="ai_income_targets", on_message="rounds after the first are counted",
          common=(("numeric_fixes", "income_target_arithmetic", 0),)),
     Case("speed", "fast_file_lookups", component="file_lookups", on_message="import hooks installed"),
@@ -136,9 +138,7 @@ def config_for(ini, case, value, hours, warmup, days, huge_pages_gib=1):
     cfg = configparser.ConfigParser(interpolation=None)
     with ini.open(encoding="utf-8-sig") as source:
         cfg.read_file(source)
-    for key in cfg["speed"]:
-        if key.endswith("_verify"):
-            cfg["speed"][key] = "0"
+    # The ini's *_verify settings are kept as given: a verify run is a benchmark run with them on.
     # SEF script storage lives by the DLL, outside the game's redirected user directory.
     cfg["script_storage"]["enabled"] = "0"
     cfg["updates"] = {"check_on_startup": "0"}

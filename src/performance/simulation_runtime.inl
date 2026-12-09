@@ -749,6 +749,109 @@ void LogFactionApprovalStats() {
 }
 #endif
 
+// --- Army names (fast_army_names) ----------------------------------------------------------------
+//
+// Naming a new army hashes the name of every army the country owns, and each of those names is first
+// serialized through a chain of temporary strings (re/monthly_update_461.md). On late-game saves this
+// is most of the armies spawned with new pops at a month start. The two loops' Serialize calls get
+// the same text from armynames::Append, written into one reused buffer and handed back as a kind-1
+// CString, which the loop hashes and does not free (speed_patterns.h, LocateArmyNames).
+//
+// [speed] fast_army_names=0 turns this off; fast_army_names_verify=1 also runs the game's Serialize on
+// every call, returns the game's text and logs any difference.
+
+locate::ArmyNameLocations g_armyNames;
+using NameSerializeFn = game::String*(__fastcall*)(const uint8_t* name, game::String* out);
+NameSerializeFn g_nextArmyNameSerialize[2] = {};
+bool g_armyNamesVerify = false;
+bool g_armyNamesFault = false; // a fault reading a name: the game's function from then on
+devstats::Counter g_armyNameCalls{0};
+std::atomic<uint64_t> g_armyNameMismatches{0};
+devstats::Counter g_armyNameFallbacks{0};
+devstats::Timer g_armyNameOurs, g_armyNameGame;
+
+// 1: `out` holds the text; 0: nested too deep; -1: a fault.
+int AppendArmyName(const uint8_t* name, std::string& out) {
+    __try {
+        return armynames::Append(name, g_armyNames.layout, out) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+template <int N>
+game::String* __fastcall ArmyNameSerializeHook(const uint8_t* name, game::String* out) {
+    g_armyNameCalls.fetch_add(1, std::memory_order_relaxed);
+    // The loop hashes the text before its next call, so one buffer per thread is enough.
+    thread_local std::string text;
+    text.clear();
+    LONGLONG start = devstats::Ticks();
+    const int ok = g_armyNamesFault ? 0 : AppendArmyName(name, text);
+    g_armyNameOurs.AddSince(start);
+    if (ok != 1) {
+        if (ok < 0 && !g_armyNamesFault) {
+            g_armyNamesFault = true;
+            Log(LogLevel::Error, "army_names", "a fault reading army name %p; the game's own serializer from now on", name);
+        }
+        g_armyNameFallbacks.fetch_add(1, std::memory_order_relaxed);
+        return g_nextArmyNameSerialize[N](name, out);
+    }
+    if (g_armyNamesVerify) {
+        start = devstats::Ticks();
+        game::String* r = g_nextArmyNameSerialize[N](name, out);
+        g_armyNameGame.AddSince(start);
+        if (std::string_view(r->data(), r->size) != text && g_armyNameMismatches.fetch_add(1) < 20)
+            Log(LogLevel::Error, "army_names", "Serialize MISMATCH for %p: game \"%.*s\" (%zu), ours \"%s\" (%zu)", name,
+                static_cast<int>((std::min)(r->size, size_t{200})), r->data(), r->size, text.c_str(), text.size());
+        return r;
+    }
+    *out = game::Borrow(text);
+    return out;
+}
+
+void InstallArmyNames(HMODULE self, const locate::Image& img) {
+    if (!IniOn(self, "speed", "fast_army_names", true)) {
+        Log(LogLevel::Info, "army_names", "off (fast_army_names=0)");
+        return;
+    }
+    g_armyNamesVerify = IniOn(self, "speed", "fast_army_names_verify", false);
+    std::string error;
+    if (!locate::LocateArmyNames(img, g_armyNames, error)) {
+        Log(LogLevel::Error, "army_names", "%s; off", error.c_str());
+        return;
+    }
+    const uint32_t group = g_hooks.BeginGroup("fast_army_names");
+    const bool ok =
+        RegisterCallHook("fast_army_names", g_armyNames.sites[0], reinterpret_cast<void*>(&ArmyNameSerializeHook<0>),
+                         reinterpret_cast<void**>(&g_nextArmyNameSerialize[0]), hooks::Role::Replace,
+                         hooks::kFlagNone, 0, group) &&
+        RegisterCallHook("fast_army_names", g_armyNames.sites[1], reinterpret_cast<void*>(&ArmyNameSerializeHook<1>),
+                         reinterpret_cast<void**>(&g_nextArmyNameSerialize[1]), hooks::Role::Replace,
+                         hooks::kFlagNone, 0, group);
+    if (!ok) {
+        g_hooks.AbortGroup(group);
+        Log(LogLevel::Error, "army_names", "could not redirect the army name loops; off");
+        return;
+    }
+    const auto& l = g_armyNames.layout;
+    Log(LogLevel::Info, "army_names",
+        "on: army name hashes from serialized text without temporary strings (calls +%llX, +%llX; Serialize +%llX, "
+        "key +0x%X, variables +0x%X/+0x%X, value +0x%X)%s",
+        Rva(g_armyNames.sites[0]), Rva(g_armyNames.sites[1]), Rva(g_armyNames.serialize), l.key, l.varsData,
+        l.varsSize, l.varValue, g_armyNamesVerify ? ", verifying every text against the game's" : "");
+}
+
+#ifdef SEF_DEV_STATS
+void LogArmyNameStats() {
+    if (!g_nextArmyNameSerialize[0])
+        return;
+    const auto ours = g_armyNameOurs.Total(), game = g_armyNameGame.Total();
+    Log(LogLevel::Stats, "army_names", "calls=%llu fallbacks=%llu verify=%d mismatches=%llu ours_ms=%.1f game_ms=%.1f",
+        g_armyNameCalls.load(), g_armyNameFallbacks.load(), g_armyNamesVerify, g_armyNameMismatches.load(), ours.ms,
+        game.ms);
+}
+#endif
+
 #ifdef SEF_DEV_STATS
 void LogAffordStats() {
     if (!g_origFindBest)

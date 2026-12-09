@@ -121,22 +121,24 @@ inline constexpr char kReadLevel[] =
 // 4.6.0 renumbered the lexer tokens (0x2C69/0xDD6 -> 0x2C8E/0xDF0, 0x3A3F -> 0x3A7E) and the
 // enum each reader compares (module 0x0D -> 0x0E, building 0x0E -> 0x0F, level 0x10 -> 0x11).
 // Exact variants rather than masks: masked, the module and building readers are identical.
+// 4.6.2 renumbered the first token again (0x2C8E -> 0x2C8F, 0x3A7E -> 0x3A7F); its low byte is masked,
+// and the second token and the enum still tell the readers apart.
 inline constexpr char kReadModule460[] =
-    "48 89 5C 24 08 57 48 83 EC 20 48 8B DA 48 8B F9 41 81 E8 8E 2C 00 00 74 5A 41 81 E8 "
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B DA 48 8B F9 41 81 E8 ?? 2C 00 00 74 5A 41 81 E8 "
     "F0 0D 00 00 74 37 48 8B CA 41 83 F8 0E 74 0F 48 8B 5C 24 30 48 83 C4 20 5F E9 ?? ?? "
     "?? ?? 48 8B 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 4F 08 48 89 41 08 48 8B 5C 24 30 48 "
     "83 C4 20 5F C3 48 8B 51 08 48 8B CB 48 83 C2 10 48 8B 5C 24 30 48 83 C4 20 5F E9 ?? "
     "?? ?? ?? 4C 8B 41 08 48 8D 15 ?? ?? ?? ?? 48 8B 8B 88 02 00 00 49 83 C0 14 E8 ?? ?? "
     "?? ?? 85 C0 75 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 5C 24 30 48 83 C4 20 5F C3 ";
 inline constexpr char kReadBuilding460[] =
-    "48 89 5C 24 08 57 48 83 EC 20 48 8B DA 48 8B F9 41 81 E8 8E 2C 00 00 74 5A 41 81 E8 "
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B DA 48 8B F9 41 81 E8 ?? 2C 00 00 74 5A 41 81 E8 "
     "F0 0D 00 00 74 37 48 8B CA 41 83 F8 0F 74 0F 48 8B 5C 24 30 48 83 C4 20 5F E9 ?? ?? "
     "?? ?? 48 8B 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 4F 08 48 89 41 08 48 8B 5C 24 30 48 "
     "83 C4 20 5F C3 48 8B 51 08 48 8B CB 48 83 C2 10 48 8B 5C 24 30 48 83 C4 20 5F E9 ?? "
     "?? ?? ?? 4C 8B 41 08 48 8D 15 ?? ?? ?? ?? 48 8B 8B 88 02 00 00 49 83 C0 14 E8 ?? ?? "
     "?? ?? 85 C0 75 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 5C 24 30 48 83 C4 20 5F C3 ";
 inline constexpr char kReadLevel460[] =
-    "40 53 48 83 EC 20 4C 8B CA 48 8B D9 41 81 E8 7E 3A 00 00 74 2D 48 8B CA 41 83 F8 11 "
+    "40 53 48 83 EC 20 4C 8B CA 48 8B D9 41 81 E8 ?? 3A 00 00 74 2D 48 8B CA 41 83 F8 11 "
     "74 0A 48 83 C4 20 5B E9 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 4B 08 "
     "48 89 41 08 48 83 C4 20 5B C3 48 8B 51 08 49 8B C9 48 83 C2 10 48 83 C4 20 5B E9 ?? "
     "?? ?? ?? ";

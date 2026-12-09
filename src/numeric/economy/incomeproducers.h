@@ -161,7 +161,8 @@ inline bool Locate(const locate::Image& image, Locations& l, incomeaccumulator::
                 hits.end());
         }
         if (hits.size() != 1) {
-            error = "economic producer anchor was not unique";
+            error = "economic producer anchor " + std::to_string(i) + " was not unique (" +
+                    std::to_string(hits.size()) + " matches)";
             return false;
         }
         auto target = root.pdata ? FunctionStart(image, hits[0]) : incomeatomic::Relative(hits[0], root.operand);
@@ -178,12 +179,20 @@ inline bool Locate(const locate::Image& image, Locations& l, incomeaccumulator::
     std::set<uint8_t*> distinct;
     for (size_t i = 0; i < count; ++i) {
         const auto& site = siteSpecs[i];
-        const bool changedOperand = tables.countryReset && site.resetPattern;
-        const auto* pattern = changedOperand ? site.resetPattern : site.pattern;
+        const auto find = [&](const char* pattern) {
+            return site.root < 0 ? locate::FindInCode(image, pattern, 2)
+                                 : locate::FindAll(roots[size_t(site.root)], roots[size_t(site.root)] + site.extent,
+                                                   locate::Parse(pattern), 2);
+        };
+        // 4.6.1 changed some operands next to its country reset; 4.6.2 keeps the reset but compiles
+        // them as 4.6.0 did again, so a reset build falls back to the original form.
+        bool changedOperand = tables.countryReset && site.resetPattern;
+        auto hits = find(changedOperand ? site.resetPattern : site.pattern);
+        if (changedOperand && hits.empty()) {
+            changedOperand = false;
+            hits = find(site.pattern);
+        }
         const int operation = changedOperand ? site.resetOperation : site.operation;
-        auto hits = site.root < 0 ? locate::FindInCode(image, pattern, 2)
-                                  : locate::FindAll(roots[size_t(site.root)], roots[size_t(site.root)] + site.extent,
-                                                    locate::Parse(pattern), 2);
         if (hits.size() != 1) {
             error = "economic atomic site was not unique";
             return false;

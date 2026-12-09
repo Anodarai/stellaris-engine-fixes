@@ -123,7 +123,9 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 2)
         return 2;
     auto game = gameversion::Read(argv[1]);
-    const bool is461 = !strcmp(game.hash, "9b78ebc26d2a11e08a9d19bd158cae23e3b01797eb96505c775311f375948c8f") ||
+    const bool is462 = !strcmp(game.hash, "acacab222b23eac42b350ce6f0eb951b036cde3c6f282625dee33b2b3e710f38");
+    const bool is461 = is462 ||
+                       !strcmp(game.hash, "9b78ebc26d2a11e08a9d19bd158cae23e3b01797eb96505c775311f375948c8f") ||
                        !strcmp(game.hash, "2ba71a3d136941267fc15bbb62ec0269e7eb1dab27ad618398ffd3ccbad0f083");
     const bool borealis =
         is461 || !strcmp(game.hash, "6b23d65a93d2a96b1544fed649d1f383a23e84dbe31082ee25897ab4cef0971c") ||
@@ -238,9 +240,10 @@ int wmain(int argc, wchar_t** argv) {
         const auto& production = g_incomeProduction;
         const auto* tables = production.tables.roots[0];
         const auto* budget = production.tables.roots[1];
+        // 4.6.2's budget pass saves one more register: its reset call and dispatch sit later.
         check(tables && budget && production.boundaries[0].at == tables + 0xed &&
-                  production.boundaries[1].at == budget + 0xec &&
-                  tables[0x5f] == 0xe8 && budget[0x66] == 0xe8,
+                  production.boundaries[1].at == budget + (is462 ? 0xfb : 0xec) &&
+                  tables[0x5f] == 0xe8 && budget[is462 ? 0x6c : 0x66] == 0xe8,
               "4.6.1 income hooks run after native country reset");
     }
     for (auto original : g_incomeProduction.originals)

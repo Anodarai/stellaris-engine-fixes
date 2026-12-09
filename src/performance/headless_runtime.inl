@@ -289,14 +289,18 @@ void ApplyProcessors(HMODULE self, const locate::Image& img) {
     int usable = g_headless.threads;
     if (!usable)
         usable = headless::UsableThreads(g_headless.affinity, PhysicalCores());
-    uint8_t* at = locate::LocateNumUsableThreads(img, error);
-    uint8_t code[locate::kNumUsableThreadsPatched] = {0xB8, 0, 0, 0, 0, 0xC3}; // mov eax,usable; ret
-    memcpy(code + 1, &usable, sizeof(usable));
+    bool floorFour = true;
+    uint8_t* at = locate::LocateNumUsableThreads(img, error, &floorFour);
+    // 4.6.2's InitTaskSystem(-1) no longer raises the answer to 4; answer at least 4 there so every
+    // build starts the same max(4, usable) - 1 workers.
+    const int answer = floorFour ? usable : (std::max)(usable, 4);
+    uint8_t code[locate::kNumUsableThreadsPatched] = {0xB8, 0, 0, 0, 0, 0xC3}; // mov eax,answer; ret
+    memcpy(code + 1, &answer, sizeof(answer));
     if (!at || !WriteCode(at, code, sizeof(code))) {
         Log(LogLevel::Error, "headless", "%s; the game sizes its thread pool from the whole machine",
             at ? "cannot patch GetNumUsableThreads" : error.c_str());
     } else {
-        Log(LogLevel::Info, "headless", "GetNumUsableThreads +%llX answers %d: %d worker threads", Rva(at), usable,
+        Log(LogLevel::Info, "headless", "GetNumUsableThreads +%llX answers %d: %d worker threads", Rva(at), answer,
             headless::WorkerThreads(usable));
     }
     if (g_headless.affinity) {

@@ -50,9 +50,10 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
                  : "8B 49 50 E8 ?? ?? ?? ?? 48 8B D8 48 85 C0 74 ?? 4C 8B 08 4C 8B C7 48 8B D6 48 8B C8 41 FF 51 38");
     if (!factoryCall)
         return false;
-    // The Borealis factory maps 0x2d7e to the action that calls the native declaration rule.
+    // The Borealis factory maps 0x2d7e (4.6.2: 0x2d7f) to the action that calls the native declaration
+    // rule; the token is read from the match.
     const auto warCase = one("CreateEmptyAction's declare-war case",
-                             borealis ? "B9 90 00 00 00 E8 ?? ?? ?? ?? 48 8B F8 48 89 45 ?? BA 7E 2D 00 00 48 8B C8 "
+                             borealis ? "B9 90 00 00 00 E8 ?? ?? ?? ?? 48 8B F8 48 89 45 ?? BA ?? 2D 00 00 48 8B C8 "
                                         "E8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 07 48 8D 4F 50 E8"
                                       : "B9 90 00 00 00 E8 ?? ?? ?? ?? 48 8B F8 48 89 45 ?? BA 52 2D 00 00 48 8B C8 "
                                         "E8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 07 48 8D 4F 50 E8");

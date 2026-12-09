@@ -15,7 +15,7 @@ int main(int argc, char** argv) {
     auto* base = reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(module) & ~uintptr_t(3));
     auto image = locate::Describe(base);
     std::string error;
-    if (locate::FindInCode(image, fleetautomation::kWriteKeys, 2).empty()) {
+    if (!fleetautomation::HasCheckedKeys(image)) {
         std::printf("no checked keys in the automation order (before 4.6.0): fleet automation settings off\n");
         return 0;
     }
@@ -81,18 +81,20 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "fleet automation's options panel: the layout differs from 4.6.1's\n");
         return 1;
     }
-    // The layout checked in Ghidra on Steam 4.6.1 (re/fleet_automation.md); 4.6.0 has the same.
-    const bool layout = l.countryType == 0x2ee8 && l.followSize == 0x60 && l.followWord == 0x100 &&
-                        l.followType == 0x33a1 && l.orderPossibleSlot == 0xa0 && l.toggleLabel == 0x2b0 && l.configActionCount == 0x14 && l.configFlags == 0x30 &&
+    // The layout checked in Ghidra on Steam 4.6.1 (re/fleet_automation.md); 4.6.0 has the same. 4.6.2
+    // moved CCountry's fields by 0x40, renumbered tokens by one and HasAnomaly two vtable slots down.
+    const bool v462 = !locate::FindInCode(image, fleetautomation::kWriteKeys462, 1).empty();
+    const bool layout = l.countryType == (v462 ? 0x2f28u : 0x2ee8u) && l.followSize == 0x60 && l.followWord == 0x100 &&
+                        l.followType == (v462 ? 0x33a2u : 0x33a1u) && l.orderPossibleSlot == 0xa0 && l.toggleLabel == 0x2b0 && l.configActionCount == 0x14 && l.configFlags == 0x30 &&
                         l.configKeys == 0x38 && l.orderFlags == 0x70 && l.orderKeys == 0x58 && l.buttonFleet == 0x10 &&
                         l.fleetId == 0x30 && l.fleetType == 0x1280 && l.fleetOwner == 0x448 && l.countryId == 0x20 &&
                         l.siteType == 0xe0 && l.typeKey == 0x10 && l.systemId == 0x8 && l.systemOwner == 0x1598 &&
                         l.planetValidSlot == 0x20 && l.orbitSize == 0x60 && l.planetCarrier == 0x20 &&
-                        l.hasAnomalySlot == 0x1d0 && l.carrierAnomaly == 0x560 && l.anomalyLevel == 0x98 &&
+                        l.hasAnomalySlot == (v462 ? 0x1c0u : 0x1d0u) && l.carrierAnomaly == 0x560 && l.anomalyLevel == 0x98 &&
                         l.anomalyHasLevel == 0xa8 && l.planetColony == 0xe0 && l.colonyId == 0x10 &&
                         l.invadeShift == 15 && l.landSize == 0x50 && l.landColony == 0x28 && l.subOrder == 8 &&
                         l.orderAbortSlot == 0x50 && l.fleetOrder == 0x2c8 && l.mergeSize == 0x38 &&
-                        l.mergeType == 0x350a && l.mergeTarget == 0x28 && l.mergeCountry == 0x2c && l.mergeByte == 0x30 &&
+                        l.mergeType == (v462 ? 0x350bu : 0x350au) && l.mergeTarget == 0x28 && l.mergeCountry == 0x2c && l.mergeByte == 0x30 &&
                         l.armyId == 0x10 && l.armyOwner == 0x16c && l.colonyCarrier == 0x10f8 && l.colonyArmies == 0xd0 &&
                         l.colonyArmyCount == 0xdc && l.fleetShips == 0x320 && l.fleetShipCount == 0x32c &&
                         l.shipId == 0x18 && l.shipArmy == 0xb28;

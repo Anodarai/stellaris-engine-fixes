@@ -618,6 +618,30 @@ int main(int argc, char** argv) {
         printf("FAIL stockpile cap: the resource layout is not 4.5's or 4.6's\n");
         ++failures;
     }
+    {
+        // The Sell surplus policy came with 4.6.2, and with it the save key of its sales.
+        static const char kKey[] = "last_month_surplus_sales";
+        bool hasPolicy = false;
+        for (const auto& s : img.data)
+            hasPolicy |= std::search(s.begin, s.end, kKey, kKey + sizeof kKey) != s.end;
+        stockpiledecay::SaleLocations sale;
+        std::string saleError;
+        const bool found = stockpiledecay::LocateSale(img, sale, saleError);
+        if (found)
+            printf("located the surplus seller at 0x%llX (market +0x%X, capped_surplus +0x%X, game state 0x%llX)\n",
+                   rva(sale.seller), sale.market, sale.surplus, rva(reinterpret_cast<uint8_t*>(sale.gameState)));
+        else
+            printf("no surplus seller: %s\n", saleError.c_str());
+        if (found != hasPolicy) {
+            printf("FAIL surplus seller: %s, but the build %s the surplus policy\n", found ? "found" : "not found",
+                   hasPolicy ? "has" : "lacks");
+            ++failures;
+        } else if (found && (sale.surplus != 0x2898 || sale.market != 0x950 ||
+                             reinterpret_cast<uint8_t**>(sale.countryDb) == nullptr)) {
+            printf("FAIL surplus seller: layout differs from Steam 4.6.2's\n");
+            ++failures;
+        }
+    }
     uint8_t* mathRemainder = scriptmath::LocateRemainder(img, error);
     if (!mathRemainder) {
         printf("FAIL script math remainder: %s\n", error.c_str());

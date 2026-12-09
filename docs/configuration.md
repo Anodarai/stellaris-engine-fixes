@@ -178,6 +178,7 @@ Every setting here defaults to `0`. They change how the game plays, so each one 
 | `modifier_cascade_gate` | `0` | When a country-wide or relay-network modifier node is invalidated, rebuilds it at once and skips cascading to its planets, pops, fleets and ships when its contents did not change (about 90% of invalidations). Roughly halves daily modifier flush work, but a child whose inputs changed without its own invalidation waits for its next one. |
 | `stockpile_decay` | `0` | Stockpiles may exceed their cap. Whatever goes above is added in full, but the part above the cap decays daily and is gone by the 30th, so it can't be carried into the next month. Resources without a cap are unaffected. With it set back to `0`, the excess is cut to the cap on the next change. Run headless; not yet played with the interface. |
 | `stockpile_decay_strength` | `100` | How much faster a larger excess decays, in percent (`0`–`10000`). At `100` an excess 29 times the cap keeps half the share a small one does on the 1st; `0` makes every excess decay evenly to the 30th. |
+| `stockpile_decay_sell` | `1` | 4.6.2+, with `stockpile_decay` on: what decays each day is sold on the market for empires with the Sell surplus policy, through the game's own seller (its prices, whole units, never energy; nothing is paid while energy is at its cap). `0`: the excess decays unsold. |
 
 ## Achievements — `[achievements]`
 

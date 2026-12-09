@@ -90,7 +90,8 @@ int main(int argc, char** argv) {
                     reserve.moduleValidSlot);
         ok = reserve.resourceArray == (v46 ? 0x58u : 0x08u) && reserve.resourceIndex == (v46 ? 0x08u : 0x18u) &&
              reserve.resourceKey == reserve.resourceIndex + 8 &&
-             reserve.countryModule == (v46 ? 0x2F00u : 0x2A80u) &&
+             // 4.6.2 inserted 0x40 bytes into CCountry before the economy module.
+             (reserve.countryModule == (v46 ? 0x2F00u : 0x2A80u) || (v46 && reserve.countryModule == 0x2F40u)) &&
              reserve.moduleValidSlot == (v46 ? 0x88u : 0x80u) && reserve.tableAllocVtable != nullptr;
     }
     if (ok) {

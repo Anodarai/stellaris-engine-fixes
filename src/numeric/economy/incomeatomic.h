@@ -208,8 +208,13 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
     const bool is460 = legacy.empty();
     l.borealis = is460;
     l.roots[0] = l.countryReset ? reset.front() : is460 ? borealis.front() : legacy.front();
-    const auto* budgetPattern = l.countryReset ? kIncomePassBudget461 : is460 ? kIncomePassBudget460 : kIncomePassBudget;
-    l.roots[1] = locate::FindOne(image, "income budget pass", budgetPattern, error);
+    l.roots[1] = l.countryReset
+                     ? locate::FindOneOf(image, "income budget pass", kIncomePassBudget461, kIncomePassBudget462, error)
+                     : locate::FindOne(image, "income budget pass", is460 ? kIncomePassBudget460 : kIncomePassBudget, error);
+    // 4.6.2's budget pass saves one more register (its operands sit 6 bytes later) and runs a serial
+    // country pass after the parallel one.
+    const size_t b =
+        l.roots[1] && l.countryReset && !locate::MatchAt(l.roots[1], locate::Parse(kIncomePassBudget461)) ? 6 : 0;
     l.graph = locate::FindOne(image, "joined economic graph", kIncomeExecuteGraph, error);
     l.add = locate::FindOne(image, "atomic resource table add", kAtomicAddTable, error);
     l.drain = locate::FindOne(image, "atomic resource table drain", is460 ? kAtomicDrain460 : kAtomicDrain, error);
@@ -227,18 +232,18 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
         l.tables[0] = Relative(l.roots[0], 0x37);
         l.tables[1] = Relative(l.roots[0], 0x43);
         if (!sizeTables || l.tables[0] == l.tables[1] ||
-            Relative(l.roots[1], 0x3e) != l.tables[0] || Relative(l.roots[1], 0x4a) != l.tables[1] ||
+            Relative(l.roots[1], b + 0x3e) != l.tables[0] || Relative(l.roots[1], b + 0x4a) != l.tables[1] ||
             Relative(l.roots[0], 0x3c) != sizeTables || Relative(l.roots[0], 0x48) != sizeTables ||
-            Relative(l.roots[1], 0x43) != sizeTables || Relative(l.roots[1], 0x4f) != sizeTables) {
+            Relative(l.roots[1], b + 0x43) != sizeTables || Relative(l.roots[1], b + 0x4f) != sizeTables) {
             error = "economic table sizing calls or arrays disagree";
             return false;
         }
         if (l.countryReset) {
             auto* resetTables = Relative(l.roots[0], 0x60);
             if (locate::FunctionStart(image, resetTables) != resetTables ||
-                Relative(l.roots[1], 0x67) != resetTables ||
+                Relative(l.roots[1], b + 0x67) != resetTables ||
                 Relative(l.roots[0], 0x56) != l.tables[0] || Relative(l.roots[0], 0x4f) != l.tables[1] ||
-                Relative(l.roots[1], 0x5d) != l.tables[0] || Relative(l.roots[1], 0x56) != l.tables[1]) {
+                Relative(l.roots[1], b + 0x5d) != l.tables[0] || Relative(l.roots[1], b + 0x56) != l.tables[1]) {
                 error = "economic country reset calls or arrays disagree";
                 return false;
             }
@@ -277,7 +282,7 @@ inline bool Locate(const locate::Image& image, Locations& l, std::string& error)
         }
     }
     l.dispatch[0] = l.roots[0] + (l.countryReset ? 0xed : is460 ? 0xcd : 0xde);
-    l.dispatch[1] = l.roots[1] + (l.countryReset ? 0xec : is460 ? 0xdb : 0xdc);
+    l.dispatch[1] = l.roots[1] + (b ? 0xfb : l.countryReset ? 0xec : is460 ? 0xdb : 0xdc);
     for (int i = 0; i < 2; ++i) {
         if (Relative(l.dispatch[i], 8) != l.graph) {
             error = "economic pass graph cross-check failed";

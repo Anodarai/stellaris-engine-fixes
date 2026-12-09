@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/locate.h"
+#include <initializer_list>
 #include "guislots.h"
 
 namespace uinavigation {
@@ -104,18 +105,22 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
         return locate::FindOne(image, name, pattern, error);
     };
     const auto call = [](uint8_t* instruction) { return locate::RelTarget(instruction + 1, instruction + 5); };
-    // One of two exact patterns (the 4.5.x and the 4.6.0 layout); exactly one may match.
-    const auto findEither = [&](const char* name, const char* first, const char* second) -> uint8_t* {
-        std::string ignored;
-        uint8_t* a = locate::FindOne(image, name, first, ignored);
-        uint8_t* b = locate::FindOne(image, name, second, ignored);
-        if (a && b) {
-            error = std::string(name) + ": both layouts match";
-            return nullptr;
+    // One of several exact patterns (one per layout: 4.5.x, 4.6.0, ...); exactly one may match.
+    const auto findEither = [&](const char* name, std::initializer_list<const char*> patterns) -> uint8_t* {
+        uint8_t* found = nullptr;
+        for (const char* pattern : patterns) {
+            std::string ignored;
+            uint8_t* hit = locate::FindOne(image, name, pattern, ignored);
+            if (hit && found) {
+                error = std::string(name) + ": two layouts match";
+                return nullptr;
+            }
+            if (hit)
+                found = hit;
         }
-        if (!a && !b)
+        if (!found)
             error = std::string(name) + ": not found";
-        return a ? a : b;
+        return found;
     };
 
     if (!guislots::Locate(image, error))
@@ -184,9 +189,11 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
     out.isTransport = find("CFleet::IsTransportFleet", "40 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 84 C0 74 ?? 32 C0");
     if (!out.isTransport)
         return false;
-    // The country's controlled fleets: 4.5.x +0x2c98, 4.6.0 +0x3120 (the masked form is not unique).
-    auto* fleets = findEither("controlled fleet list", "49 8B BD 98 2C 00 00 49 63 85 A4 2C 00 00 4C 8D 34 87",
-                              "49 8B BD 20 31 00 00 49 63 85 2C 31 00 00 4C 8D 34 87");
+    // The country's controlled fleets: 4.5.x +0x2c98, 4.6.0 +0x3120, 4.6.2 +0x3160 (the masked form is
+    // not unique).
+    auto* fleets = findEither("controlled fleet list", {"49 8B BD 98 2C 00 00 49 63 85 A4 2C 00 00 4C 8D 34 87",
+                                                        "49 8B BD 20 31 00 00 49 63 85 2C 31 00 00 4C 8D 34 87",
+                                                        "49 8B BD 60 31 00 00 49 63 85 6C 31 00 00 4C 8D 34 87"});
     if (!fleets)
         return false;
     out.fleetData = locate::Disp32(fleets + 3);
@@ -198,9 +205,10 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
     if (!out.showMega)
         return false;
     out.megaTarget = locate::Disp32(out.showMega + 23);
-    // The country's megastructures: 4.5.x +0x2fc8, 4.6.0 +0x3458.
-    auto* megas = findEither("owned megastructure list", "49 8B BE C8 2F 00 00 49 63 86 D4 2F 00 00 4C 8D 34 87",
-                             "49 8B BE 58 34 00 00 49 63 86 64 34 00 00 4C 8D 34 87");
+    // The country's megastructures: 4.5.x +0x2fc8, 4.6.0 +0x3458, 4.6.2 +0x3498.
+    auto* megas = findEither("owned megastructure list", {"49 8B BE C8 2F 00 00 49 63 86 D4 2F 00 00 4C 8D 34 87",
+                                                          "49 8B BE 58 34 00 00 49 63 86 64 34 00 00 4C 8D 34 87",
+                                                          "49 8B BE 98 34 00 00 49 63 86 A4 34 00 00 4C 8D 34 87"});
     if (!megas)
         return false;
     out.megaData = locate::Disp32(megas + 3);

@@ -178,6 +178,13 @@ constexpr char kConfigToOrder[] =
     "?? ?? ?? ?? 48 8D 55 ?? 48 8D 4B ?? E8";
 // CAutomateFleetOrder::WriteMembers: the keys (count +2, array +9) under their token.
 constexpr char kWriteKeys[] = "83 7D ?? 00 74 ?? 4C 8D 45 ?? BA 9F 3F 00 00 48 8B CB E8";
+// 4.6.2 renumbered the token (0x3F9F -> 0x3FA0). Exact variants: masked, the form matches in 4.5.4.
+constexpr char kWriteKeys462[] = "83 7D ?? 00 74 ?? 4C 8D 45 ?? BA A0 3F 00 00 48 8B CB E8";
+
+// Whether the automation order keeps checked keys (4.6.0 and later).
+inline bool HasCheckedKeys(const locate::Image& img) {
+    return !locate::FindInCode(img, kWriteKeys, 1).empty() || !locate::FindInCode(img, kWriteKeys462, 1).empty();
+}
 
 // CAutomateFleetButton::IsPotential: CFleetOrderButton::IsPotential (+22), the fleet database (+35)
 // and, from the button's fleet id (+57), the fleet (id +94).
@@ -384,7 +391,7 @@ inline bool LocateMenu(const locate::Image& img, Locations& l, std::string& erro
 
     uint8_t* commit = FindOne(img, "CFleetViewEntry::CommitAutomationConfig", kCommit, error);
     uint8_t* convert = commit ? FindOne(img, "the automation config's order", kConfigToOrder, error) : nullptr;
-    uint8_t* write = convert ? FindOne(img, "CAutomateFleetOrder::WriteMembers' keys", kWriteKeys, error) : nullptr;
+    uint8_t* write = convert ? FindOneOf(img, "CAutomateFleetOrder::WriteMembers' keys", kWriteKeys, kWriteKeys462, error) : nullptr;
     if (!write)
         return false;
     l.commit = commit;

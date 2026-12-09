@@ -1,6 +1,6 @@
 # Stellaris Engine Fixes
 
-A native `winmm.dll` proxy for **Stellaris on Windows (Steam and GOG, 4.5.2–4.6.1)**: performance
+A native `winmm.dll` proxy for **Stellaris on Windows (Steam and GOG 4.5.2–4.6.1, Steam 4.6.2)**: performance
 optimizations, interface additions, AI and numeric overflow fixes, fleet automation options and
 opt-in gameplay tweaks. It changes the running game in memory; `stellaris.exe` on disk is untouched.
 
@@ -21,7 +21,7 @@ correctly in a running campaign.
   [Script storage](docs/script-storage.md) · [Development](docs/development.md) ·
   [Benchmarks](BENCHMARKS.md)
 
-Features marked **NEW** were added in **v0.4.2**. Stellaris 4.6.1 support arrived in v0.4.1.
+Features marked **NEW** were added in **v0.4.3**. Steam Stellaris 4.6.2 support arrived in v0.4.3.
 
 ---
 
@@ -67,12 +67,12 @@ None of these change simulation results. See [BENCHMARKS.md](BENCHMARKS.md) for 
 **Simulation & UI**
 - **mimalloc allocator** (`[mimalloc]`) — Replaces the game's CRT heap with mimalloc 3.6.1.
 - **Tick pacing & smoother wars** (`batch_ticks`, `in_tick_frame_ms`, `smooth_fleet_loop`,
-  `smooth_monthly_update` **NEW**, `batch_sidebar_layout`) — Runs 10-tick days in 2 frames, lets the
+  `smooth_monthly_update`, `batch_sidebar_layout`) — Runs 10-tick days in 2 frames, lets the
   game draw between fleets during long combat ticks and between the month start's long steps, and lays
   out the left sidebar once per rebuild.
 - **Simulation hot-path caches** (`skip_empty_combat_entries`, `fast_intel_lookup`,
   `mega_afford_cache`, `fast_income_target`, `ai_distance_cache`, `fast_ship_modifiers`,
-  `fast_faction_approval`, `fast_army_names` **NEW**) — Skips empty combat records, caches AI
+  `fast_faction_approval`, `fast_army_names`) — Skips empty combat records, caches AI
   pathfinding distances, searches ship modifiers in one SIMD pass, reads faction approval in place and
   builds army names without temporary strings.
 - **Design upkeep & GUI caches** (`design_upkeep_once`, `latest_design_cache`, `ui_power_cache`,
@@ -92,7 +92,7 @@ empires play and are part of the multiplayer checksum.
   `survey_blacklist_monthly`.
 - **War & fleets:** `opportunist_wars`, `war_distance_slope`, `war_plan_check`,
   `boss_threat_floor`, `truce_war_divisor`, `unassigned_fleets_all`,
-  `leave_war_enemy_claims` **NEW**, `rival_priority_to_neutral` **NEW**.
+  `leave_war_enemy_claims`, `rival_priority_to_neutral`.
 - **Determinism & ships:** `ai_schedule_from_date`, `ai_random_from_save`,
   `navy_count_queued_new_ships`, `ai_design_random_sections` *(experimental, off by default)*.
 
@@ -127,8 +127,9 @@ Adds toggles to the game's fleet automation settings. They start unchecked on ea
 
 ## Gameplay, Galaxy, Achievements & Modding (off by default)
 
-- **Stockpile decay** (`[gameplay] stockpile_decay`) — Stockpiles may exceed their cap;
-  the excess decays daily and is gone by the 30th. ([more](docs/DETAILS.md#gameplay-options))
+- **Stockpile decay** (`[gameplay] stockpile_decay`, `stockpile_decay_sell` **NEW**) — Stockpiles may
+  exceed their cap; the excess decays daily and is gone by the 30th. On 4.6.2, empires with the Sell
+  surplus policy sell what decays. ([more](docs/DETAILS.md#gameplay-options))
 - **Multiplicative modifiers** (`[gameplay] multiplicative_modifiers`) — Listed modifier
   keys combine as `(1+a)(1+b)-1` instead of adding up. ([more](docs/DETAILS.md#gameplay-options))
 - **Empire focus off** (`[gameplay] disable_empire_focus`) — Focus cards are never

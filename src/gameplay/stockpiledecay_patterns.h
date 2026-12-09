@@ -30,6 +30,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "../core/locate.h"
 
@@ -63,6 +64,77 @@ struct Locations {
     uint32_t countryModule = 0;        // CCountry: CEconomyCountryModule*
     uint32_t moduleValidSlot = 0;      // the module's vtable: bool IsValid()
 };
+
+// Selling the decayed excess (4.6.2+): the surplus policy's Sell option. Once a month, at the end of
+// the budget pass (4.6.2 Steam loop at 1417d7ba4), the game calls a seller for every valid country
+// when the market is valid:
+//   48 8B 05 rel            mov rax,[game state]                          (+0)
+//   4C 8B B0 disp32         mov r14,[rax+950h]   the market               (+7)
+//   49 8D 4E 08 48 8B 01 FF 50 08 84 C0 74 ??     market+8: virtual IsValid (+14)
+//   ... the country lookup through the country database (rel at +50, id offset byte at +94) ...
+//   48 8D 4B 18 48 8B 01 FF 50 08 84 C0 74 ??     country+18h: virtual IsValid (+104)
+//   48 8B D3 49 8B CE E8 rel                      seller(market, country)  (+118)
+// The seller (4.6.2 Steam 140a0e2e0) returns unless the country has the policy's flag; then, for
+// each resource but energy that the market trades, it sells capped_surplus (a CFixedResourceTable
+// at country+2898h, read at +0x93 and +0xE2) in whole units: it pays energy (AddResource, limited to
+// the room under energy's cap), moves the price and records the trade and last_month_surplus_sales.
+// It takes nothing from the stockpile: the game's cap already removed what it sells.
+constexpr char kSurplusSaleLoop[] =
+    "48 8B 05 ?? ?? ?? ?? 4C 8B B0 ?? ?? ?? ?? 49 8D 4E ?? 48 8B 01 FF 50 ?? 84 C0 74 ?? "
+    "49 8B 7F 08 49 63 47 14 48 8D 34 87 48 3B FE 74 ?? 8B 07 4C 8B 05 ?? ?? ?? ?? 4D 85 C0 74 ?? "
+    "8B C8 81 E1 FF FF FF 00 41 3B 48 20 73 ?? 8B D1 48 03 D2 49 8B 48 18 48 8B 5C D1 08 48 85 DB 74 ?? "
+    "39 43 ?? 74 ?? 48 8B 1D ?? ?? ?? ?? 48 8D 4B ?? 48 8B 01 FF 50 ?? 84 C0 74 ?? 48 8B D3 49 8B CE E8";
+constexpr char kSurplusSeller[] =
+    "48 89 4C 24 08 55 57 41 56 48 8D 6C 24 ?? 48 81 EC ?? ?? ?? ?? 48 63 82 ?? ?? ?? ?? 45 33 C0 "
+    "4C 8B F2 48 8B F9 85 C0 0F 8E ?? ?? ?? ?? 44 8B 0D ?? ?? ?? ?? 4C 8B D0 49 8B 86 ?? ?? ?? ?? 33 D2 "
+    "44 39 08 74 ?? 41 FF C0 48 FF C2 48 83 C0 04 49 3B D2 7C ?? 48 81 C4 ?? ?? ?? ?? 41 5E 5F 5D C3 "
+    "41 83 F8 FF 0F 84 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 4C 89 BC 24 ?? ?? ?? ?? "
+    "E8 ?? ?? ?? ?? 49 8B D6 48 8B C8 4C 8B F8 E8 ?? ?? ?? ?? 49 8B 8E ?? ?? ?? ?? 88 45 ?? 48 63 41 0C";
+constexpr char kSurplusSellerReread[] = "49 8B 86 ?? ?? ?? ?? 48 8B 08 49 8B C2 4A F7 2C E1";
+constexpr size_t kSurplusSellerRereadAt = 0xE2;
+
+struct SaleLocations {
+    uint8_t* seller = nullptr;       // seller(market, country)
+    uint8_t** gameState = nullptr;   // the game state global
+    uint8_t** countryDb = nullptr;   // the country database global (cross-check)
+    uint32_t market = 0;             // game state: CMarket*
+    uint32_t marketValid = 0;        // market: the sub-object with IsValid
+    uint32_t marketValidSlot = 0;
+    uint32_t countryValid = 0;       // country: the sub-object with IsValid
+    uint32_t countryValidSlot = 0;
+    uint32_t countryId = 0;          // country: id (cross-check)
+    uint32_t surplus = 0;            // country: capped_surplus, a {array*}
+};
+
+// False when this build has no Sell option (before 4.6.2) or the code is not as expected; `error`
+// says which.
+inline bool LocateSale(const locate::Image& img, SaleLocations& out, std::string& error) {
+    using namespace locate;
+    std::vector<uint8_t*> hits = FindInCode(img, kSurplusSaleLoop, 2);
+    if (hits.size() != 1) {
+        error = hits.empty() ? "no surplus seller in this build" : "the surplus sale loop matches twice";
+        return false;
+    }
+    uint8_t* s = hits[0];
+    out.gameState = reinterpret_cast<uint8_t**>(RelTarget(s + 3, s + 7));
+    out.market = static_cast<uint32_t>(Disp32(s + 10));
+    out.marketValid = s[17];
+    out.marketValidSlot = s[23];
+    out.countryDb = reinterpret_cast<uint8_t**>(RelTarget(s + 50, s + 54));
+    out.countryId = s[94];
+    out.countryValid = s[107];
+    out.countryValidSlot = s[113];
+    out.seller = RelTarget(s + 125, s + 129);
+    if (!MatchAt(out.seller, Parse(kSurplusSeller)) ||
+        !MatchAt(out.seller + kSurplusSellerRereadAt, Parse(kSurplusSellerReread)) ||
+        Disp32(out.seller + 0x96) != Disp32(out.seller + kSurplusSellerRereadAt + 3) || out.market > 0x10000 ||
+        out.marketValidSlot % 8 || out.countryValidSlot % 8) {
+        error = "the surplus seller is not as expected";
+        return false;
+    }
+    out.surplus = static_cast<uint32_t>(Disp32(out.seller + 0x96));
+    return true;
+}
 
 inline bool Locate(const locate::Image& img, Locations& out, std::string& error) {
     using namespace locate;

@@ -67,6 +67,14 @@ constexpr char kInitTaskSystem[] =
     "48 89 5C 24 08 55 56 57 48 8D 6C 24 ?? 48 81 EC ?? ?? ?? ?? 8B D9 E8 ?? ?? ?? ?? 83 FB FF 75 ?? "
     "BB 04 00 00 00 3B C3 0F 47 D8 FF CB";
 
+// 4.6.2 dropped the floor for count -1: it starts GetNumUsableThreads() - 1 workers, and clamps an
+// explicit count to [4, usable].
+//   +22 call GetNumUsableThreads  +27 cmp ebx,-1  +32 lea ebx,[rax-1]  +37 cmp ebx,4  +42 mov ebx,4
+//   +49 cmp ebx,eax  +51 cmovg ebx,eax
+constexpr char kInitTaskSystem462[] =
+    "48 89 5C 24 08 55 56 57 48 8D 6C 24 ?? 48 81 EC ?? ?? ?? ?? 8B D9 E8 ?? ?? ?? ?? 83 FB FF 75 05 "
+    "8D 58 FF EB ?? 83 FB 04 7D ?? BB 04 00 00 00 EB ?? 3B D8 0F 4F D8";
+
 // GetNumUsableThreads: CPdxSysInfo on the stack, FillInfoFromSystem, then the logical count (a call
 // to GetNativeSystemInfo) halved and compared with the physical cores. Its first instruction (6 bytes:
 // mov [rsp+8],rbx; push rdi) is replaced by mov eax,N; ret.
@@ -76,10 +84,14 @@ constexpr char kNumUsableThreads[] =
 
 constexpr size_t kNumUsableThreadsPatched = 6;
 
-inline uint8_t* LocateNumUsableThreads(const Image& img, std::string& error) {
-    uint8_t* init = FindOne(img, "InitTaskSystem", kInitTaskSystem, error);
+// `floorFour` tells which InitTaskSystem it is: true when count -1 starts max(4, usable) - 1 workers
+// (4.5.2-4.6.1), false when it starts usable - 1 (4.6.2).
+inline uint8_t* LocateNumUsableThreads(const Image& img, std::string& error, bool* floorFour = nullptr) {
+    uint8_t* init = FindOneOf(img, "InitTaskSystem", kInitTaskSystem, kInitTaskSystem462, error);
     if (!init)
         return nullptr;
+    if (floorFour)
+        *floorFour = MatchAt(init, Parse(kInitTaskSystem));
     uint8_t* usable = RelTarget(init + 23, init + 27);
     if (!MatchAt(usable, Parse(kNumUsableThreads))) {
         error = "InitTaskSystem's GetNumUsableThreads: unexpected code";

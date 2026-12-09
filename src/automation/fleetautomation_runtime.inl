@@ -1545,7 +1545,7 @@ void InstallFleetAutomation(HMODULE self, const locate::Image& image) {
         Log(LogLevel::Info, "fleet_automation", "off (science_options=0, military=0, army=0)");
         return;
     }
-    if (locate::FindInCode(image, fa::kWriteKeys, 1).empty()) {
+    if (!fa::HasCheckedKeys(image)) {
         g_faScience = g_faMilitary = g_faArmy = false;
         Log(LogLevel::Info, "fleet_automation", "off: needs Stellaris 4.6.0 or later");
         return;

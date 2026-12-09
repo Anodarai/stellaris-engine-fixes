@@ -667,8 +667,10 @@ inline bool LocateSavedRandom(const Image& img, AiFixLocations& out, std::string
         error = "CCountryAI::ReadMember's saved random checks: not found";
         return false;
     }
-    uint8_t* a = hits[0];
-    uint8_t* b = hits[1];
+    // The position's store first: 4.6.2 emits the seed's (4 bytes further) at the lower address.
+    const bool swapped = static_cast<int8_t>(hits[0][17]) > static_cast<int8_t>(hits[1][17]);
+    uint8_t* a = hits[swapped ? 1 : 0];
+    uint8_t* b = hits[swapped ? 0 : 1];
     // One flag, one local, one exit; the two stores 4 bytes apart (position, then seed).
     if (RelTarget(a + 2, a + 6) != RelTarget(b + 2, b + 6) || a[14] != b[14] ||
         RelTarget(a + 8, a + 12) != RelTarget(b + 8, b + 12) ||

@@ -95,9 +95,9 @@ void StoreSaveStarted(void* manager) {
                    CopySavePath(reinterpret_cast<const game::String*>(params), path, sizeof(path));
     std::string key = tracked ? pdxstore::SaveKey(path, true) : std::string();
     std::lock_guard<std::mutex> lock(g_storeLock);
-    if (!CaptureStarbaseTemplates()) {
+    if (!CaptureStarbaseTemplates() || !CaptureEspionageRepeat()) {
         Log(LogLevel::Error, "starbase_templates",
-            "template snapshot exceeds sidecar limits; save data was not updated");
+            "sidecar snapshot exceeds limits; save data was not updated");
         // Do not associate an older plan snapshot with this newer game save.
         g_pendingStoreSaves.erase(manager);
         return;
@@ -180,6 +180,7 @@ void StoreLoading(const char* path) {
     if (key.empty()) {
         g_saveStore.Clear();
         RestoreStarbaseTemplateJobs();
+        RestoreEspionageRepeat();
         return;
     }
     std::string error;
@@ -189,6 +190,7 @@ void StoreLoading(const char* path) {
         Log(LogLevel::Info, "script_storage", "save store read for %s: %zu keys", key.c_str(), g_saveStore.Count());
     }
     RestoreStarbaseTemplateJobs();
+    RestoreEspionageRepeat();
 }
 
 void StoreNewGame() {
@@ -198,6 +200,7 @@ void StoreNewGame() {
     g_saveStore.Clear();
     g_saveStore.SetClean();
     RestoreStarbaseTemplateJobs();
+    RestoreEspionageRepeat();
     g_mpSave.Clear(); // a client's copy: every machine starts the new game with an empty save store
     g_mpSave.SetClean();
 }

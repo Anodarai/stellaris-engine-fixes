@@ -28,6 +28,7 @@ std::mutex g_storeLock; // the stores, the recording and the run queue; effects 
 pdxstore::Store g_globalStore, g_saveStore;
 
 #include "../interface/starbase/starbasetemplates_sidecar.inl"
+#include "../interface/espionage/espionagerepeat_sidecar.inl"
 
 bool g_globalLoaded = false;
 ULONGLONG g_globalWritten = 0;

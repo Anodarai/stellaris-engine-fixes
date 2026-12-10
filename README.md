@@ -21,7 +21,7 @@ correctly in a running campaign.
   [Script storage](docs/script-storage.md) · [Development](docs/development.md) ·
   [Benchmarks](BENCHMARKS.md)
 
-Features marked **NEW** were added in **v0.4.3**. Steam Stellaris 4.6.2 support arrived in v0.4.3.
+Features marked **NEW** were added in **v0.4.4-beta.1**. Steam Stellaris 4.6.2 support arrived in v0.4.3.
 
 ---
 
@@ -47,6 +47,8 @@ Features marked **NEW** were added in **v0.4.3**. Steam Stellaris 4.6.2 support 
 - **Ship design library** (`ship_design_library`) — Save and load ship designs across games and
   empires, reporting missing or locked parts.
   ([more](docs/DETAILS.md#starbase-templates--ship-design-library))
+- **Espionage operation repeat** (`espionage_repeat` **NEW**) — Adds a **Repeat** checkbox in the
+  espionage operation window to automatically relaunch the same operation after it finishes.
 
 ---
 
@@ -127,7 +129,7 @@ Adds toggles to the game's fleet automation settings. They start unchecked on ea
 
 ## Gameplay, Galaxy, Achievements & Modding (off by default)
 
-- **Stockpile decay** (`[gameplay] stockpile_decay`, `stockpile_decay_sell` **NEW**) — Stockpiles may
+- **Stockpile decay** (`[gameplay] stockpile_decay`, `stockpile_decay_sell`) — Stockpiles may
   exceed their cap; the excess decays daily and is gone by the 30th. On 4.6.2, empires with the Sell
   surplus policy sell what decays. ([more](docs/DETAILS.md#gameplay-options))
 - **Multiplicative modifiers** (`[gameplay] multiplicative_modifiers`) — Listed modifier

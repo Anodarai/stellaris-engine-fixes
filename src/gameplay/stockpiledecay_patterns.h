@@ -75,9 +75,10 @@ struct Locations {
 //   48 8D 4B 18 48 8B 01 FF 50 08 84 C0 74 ??     country+18h: virtual IsValid (+104)
 //   48 8B D3 49 8B CE E8 rel                      seller(market, country)  (+118)
 // The seller (4.6.2 Steam 140a0e2e0) returns unless the country has the policy's flag; then, for
-// each resource but energy that the market trades, it sells capped_surplus (a CFixedResourceTable
-// at country+2898h, read at +0x93 and +0xE2) in whole units: it pays energy (AddResource, limited to
-// the room under energy's cap), moves the price and records the trade and last_month_surplus_sales.
+// each resource other than the market currency (NEconomy.MARKET_RESOURCE, "trade") that the market
+// trades, it sells capped_surplus (a CFixedResourceTable at country+2898h, read at +0x93 and +0xE2)
+// in whole units: it pays the market currency (AddResource, limited to the room under its cap),
+// moves the price and records the trade and last_month_surplus_sales.
 // It takes nothing from the stockpile: the game's cap already removed what it sells.
 constexpr char kSurplusSaleLoop[] =
     "48 8B 05 ?? ?? ?? ?? 4C 8B B0 ?? ?? ?? ?? 49 8D 4E ?? 48 8B 01 FF 50 ?? 84 C0 74 ?? "

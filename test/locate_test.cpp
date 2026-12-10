@@ -12,6 +12,7 @@
 #include "../src/ai/aiwarguard.h"
 #include "../src/ai/ai_patterns.h"
 #include "../src/core/locate.h"
+#include "../src/core/updatedialog_patterns.h"
 #include "../src/gameplay/achievements_patterns.h"
 #include "../src/gameplay/empirefocus_patterns.h"
 #include "../src/gameplay/modifiercurve_patterns.h"
@@ -596,8 +597,8 @@ int main(int argc, char** argv) {
     expect("AddModifierEntry", rva(curve.addEntry), 0x231400);
     expect("AddModifierEntry (scaled)", rva(curve.addEntryScaled), 0x231640);
     expect("AddModifierValueOnly", rva(curve.addValueOnly), 0x3e6aa0);
-    if (curve.stride != 0xb0 || curve.category != 0x9c || curve.mask != 0xac || curve.types != 0x10 ||
-        curve.count != 0x1c || curve.entries != 0x38 || curve.entryCount != 0x44) {
+    if (curve.stride != 0xb0 || curve.category != 0x9c || curve.settings != 0xa8 || curve.mask != 0xac ||
+        curve.types != 0x10 || curve.count != 0x1c || curve.entries != 0x38 || curve.entryCount != 0x44) {
         printf("FAIL modifier layout differs from 4.5.2-4.6.1's\n");
         ++failures;
     }
@@ -987,6 +988,19 @@ int main(int argc, char** argv) {
            static_cast<unsigned long long>(rva(modCascade.invalidateChildren)),
            static_cast<unsigned long long>(rva(modCascade.addInvalid)),
            static_cast<unsigned long long>(rva(modCascade.nodeUpdate)), modCascade.relayNodeOffset);
+
+    updatedialog::Locations updateDialog;
+    if (!updatedialog::LocateUpdateDialog(img, updateDialog, error)) {
+        printf("FAIL update dialog: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located update dialog: Idle +%llX, OK +%llX (0x%zx), YesNo +%llX (0x%zx)\n",
+           static_cast<unsigned long long>(rva(updateDialog.idlerIdle)),
+           static_cast<unsigned long long>(rva(updateDialog.okCtor)), updateDialog.okSize,
+           static_cast<unsigned long long>(rva(updateDialog.yesNoCtor)), updateDialog.yesNoSize);
+    expect("CGameIdler::Idle", rva(updateDialog.idlerIdle), 0x332ef0);
+    expect("CPopupMessageOK::CPopupMessageOK", rva(updateDialog.okCtor), 0x23f520);
+    expect("CPopupMessageYesNo::CPopupMessageYesNo", rva(updateDialog.yesNoCtor), 0xa8b660);
 
     locate::CrtHeapLocations crt;
     if (!locate::LocateCrtHeap(img, crt, error)) {

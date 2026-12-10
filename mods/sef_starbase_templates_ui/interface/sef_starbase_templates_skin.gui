@@ -23,7 +23,7 @@ guiTypes = {
 	containerWindowType = {
 		name = "sef_starbase_templates_skin"
 		position = { x = 0 y = 0 }
-		size = { x = 0 y = 0 }
+		size = { width = 0 height = 0 }
 
 		buttonType = {
 			name = "action"

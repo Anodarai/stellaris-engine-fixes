@@ -149,6 +149,21 @@ inline bool Listed(const std::vector<std::string>& keys, const char* name, size_
     return false;
 }
 
+// Whether a key is eligible for multiplicative combination: its definition must have ShowAsPercent
+// (CPdxModifierDefinition::_Settings bit 0) and its name must not end in "_add" (case-insensitive).
+// Flat additive keys (defense armies, jobs, districts, etc.) explode as (1 + value)^scale if multiplied.
+inline bool Eligible(const char* name, size_t length, uint32_t settings) {
+    if ((settings & 1u) == 0)
+        return false;
+    if (length >= 4) {
+        auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+        if (name[length - 4] == '_' && lower(name[length - 3]) == 'a' && lower(name[length - 2]) == 'd' &&
+            lower(name[length - 1]) == 'd')
+            return false;
+    }
+    return true;
+}
+
 // A number for the multiplayer checksum: the same list gives the same number (FNV-1a, 1..2^31-1).
 inline long KeysHash(const std::vector<std::string>& keys) {
     uint32_t h = 2166136261u;

@@ -18,7 +18,7 @@
 // own surplus seller (the surplus policy's Sell option, stockpiledecay::LocateSale), as if the game's
 // cap had removed it: the country's capped_surplus table holds the day's losses for the call and is
 // put back afterwards. The seller keeps every rule of its own (the policy flag, the market, which
-// resources it trades, whole units, energy's room under its cap) and records the sale. Nothing is
+// resources it trades, whole units, the market currency's room under its cap) and records the sale. Nothing is
 // kept between days, so a loss under one unit just decays.
 //
 // It changes the game's results, so it is opt-in and, as a [gameplay] key, part of the multiplayer

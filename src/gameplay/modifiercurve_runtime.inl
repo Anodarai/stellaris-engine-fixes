@@ -41,26 +41,28 @@ McAddEntryFn g_mcOrigAdd = nullptr;
 McAddScaledFn g_mcOrigScaled = nullptr;
 McAddValueOnlyFn g_mcOrigValueOnly = nullptr;
 
-// Copies key `type`'s name (its definition's _Tag) into `out`; false on a fault.
-bool McKeyName(int32_t type, char (&out)[128], size_t& length) {
+// Copies key `type`'s name (its definition's _Tag) and reads its _Settings flags; false on a fault.
+bool McKeyInfo(int32_t type, char (&out)[128], size_t& length, uint32_t& settings) {
     __try {
         const uint8_t* defs = *g_mc.definitions;
         if (!defs || type < 0)
             return false;
-        const auto* tag = reinterpret_cast<const game::String*>(defs + static_cast<size_t>(type) * g_mc.stride);
+        const uint8_t* def = defs + static_cast<size_t>(type) * g_mc.stride;
+        const auto* tag = reinterpret_cast<const game::String*>(def);
         size_t n = tag->size < sizeof(out) - 1 ? tag->size : sizeof(out) - 1;
         memcpy(out, tag->data(), n);
         out[n] = 0;
         length = n;
+        settings = *reinterpret_cast<const uint32_t*>(def + g_mc.settings);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
-// Whether key `type` is in the list. Keys are looked up by name once each, on whichever thread first
-// adds one (the modifier tree rebuilds on worker threads); the answer never changes, so threads that
-// race on the same key store the same byte.
+// Whether key `type` is in the list and eligible to multiply. Keys are looked up by name once each,
+// on whichever thread first adds one (the modifier tree rebuilds on worker threads); the answer never
+// changes, so threads that race on the same key store the same byte.
 bool McListed(int32_t type) {
     const uint32_t index = static_cast<uint32_t>(type);
     uint8_t state = index < kMcTypes ? g_mcState[index].load(std::memory_order_relaxed) : 0;
@@ -68,7 +70,10 @@ bool McListed(int32_t type) {
         return state == 1;
     char name[128];
     size_t length = 0;
-    const bool listed = McKeyName(type, name, length) && modifiercurve::Listed(g_mcKeys, name, length);
+    uint32_t settings = 0;
+    const bool listed = McKeyInfo(type, name, length, settings) &&
+                        modifiercurve::Eligible(name, length, settings) &&
+                        modifiercurve::Listed(g_mcKeys, name, length);
     if (index < kMcTypes) {
         uint8_t expected = 0;
         if (g_mcState[index].compare_exchange_strong(expected, listed ? 1 : 2, std::memory_order_relaxed) && listed)

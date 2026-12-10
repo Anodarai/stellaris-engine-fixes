@@ -37,6 +37,7 @@
 #include <array>
 #include <atomic>
 #include <climits>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <share.h>
@@ -74,6 +75,8 @@
 #include "ai/incometarget.h"
 #include "core/locate.h"
 #include "core/logging.h"
+#include "core/updatedialog_patterns.h"
+#include "core/updatedialog_protocol.h"
 #include "storage/mpchecksum.h"
 #include "storage/mpstore.h"
 #include "performance/natsort.h"
@@ -130,6 +133,8 @@
 #include "interface/ship_design/shipdesignlibrary_patterns.h"
 #include "interface/outlinerwars/outlinerwars.h"
 #include "interface/outlinerwars/outlinerwars_patterns.h"
+#include "interface/espionage/espionagerepeat.h"
+#include "interface/espionage/espionagerepeat_patterns.h"
 #include "automation/fleetautomation.h"
 #include "automation/fleetautomation_patterns.h"
 
@@ -583,6 +588,9 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 // The outliner's Wars group (re/outliner_wars.md).
 #include "interface/outlinerwars/outlinerwars_runtime.inl"
 
+// Repeating espionage operations ([interface] espionage_repeat).
+#include "interface/espionage/espionagerepeat_runtime.inl"
+
 // New toggles in the fleet automation settings (re/fleet_automation.md).
 #include "automation/fleetautomation_runtime.inl"
 
@@ -727,6 +735,7 @@ void InstallGameRunningSignal() {
     }
 }
 
+#include "core/updatedialog_runtime.inl"
 #include "core/update_startup.inl"
 
 // The hooks that log summaries run only in a game; this covers the load and the main menu.
@@ -832,7 +841,9 @@ void Install(HMODULE self) {
     InstallStarbaseTemplates(self, img);
     InstallShipDesignLibrary(self, img);
     InstallOutlinerWars(self, img);
+    InstallEspionageRepeat(self, img);
     InstallUiCommandShortcuts(self, img);
+    InstallUpdateDialog(self, img);
     // Phase 2: freeze hub subscriber lists, validate/commit all staged hook chains, lock stubs RX.
     g_hubs.Freeze();
     if (!g_hooks.CommitBatch())

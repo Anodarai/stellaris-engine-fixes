@@ -67,6 +67,7 @@ struct Locations {
     uint8_t** definitions = nullptr; // the global holding _Definitions' data pointer
     uint32_t stride = 0;             // sizeof(CPdxModifierDefinition)
     uint32_t category = 0;           // its _Category
+    uint32_t settings = 0;           // its _Settings (bit 0 = ShowAsPercent)
     uint32_t mask = 0;               // CModifier: category mask
     uint32_t types = 0, count = 0;   // CModifier: the types' data and count
     uint32_t entries = 0, entryCount = 0; // CModifier: the entries' data and count
@@ -95,15 +96,16 @@ inline bool Locate(const locate::Image& img, Locations& out, std::string& error)
     out.definitions = reinterpret_cast<uint8_t**>(defs);
     out.stride = Disp32At(out.addEntry + kAddEntryStride);
     out.category = Disp32At(out.addEntry + kAddEntryCategory);
+    out.settings = out.category + 0x0c; // _vMultMin (8 bytes) sits between _Category and _Settings
     out.mask = Disp32At(out.addEntry + kAddEntryMask);
     out.count = out.addEntry[kAddEntryCount];
     out.types = out.addEntry[kAddEntryTypes];
     out.entries = out.addValueOnly[kAddValueOnlyEntries];
     out.entryCount = out.addValueOnly[kAddValueOnlyEntryCount];
-    // The layout the hooks assume: a definition starts with its name, holds its category inside, and
-    // a modifier's arrays sit where the game's own code reads them.
-    if (out.stride < 0x40 || out.stride > 0x400 || out.category + 4 > out.stride || out.types >= out.count ||
-        out.entries >= out.entryCount || out.mask < out.entryCount) {
+    // The layout the hooks assume: a definition starts with its name, holds its category and settings
+    // inside, and a modifier's arrays sit where the game's own code reads them.
+    if (out.stride < 0x40 || out.stride > 0x400 || out.category + 4 > out.stride || out.settings + 4 > out.stride ||
+        out.types >= out.count || out.entries >= out.entryCount || out.mask < out.entryCount) {
         error = "unexpected modifier layout";
         return false;
     }

@@ -114,6 +114,15 @@ int main() {
     ExpectTrue("hash stable", mc::KeysHash(keys) == mc::KeysHash(mc::ParseKeys("*EMPIRE_SIZE*_mult *_upkeep_mult armies_upkeep_mult")));
     ExpectTrue("hash differs", mc::KeysHash(keys) != mc::KeysHash(mc::ParseKeys("*_upkeep_mult")));
 
+    // Eligibility guard: only percentage (ShowAsPercent) non-_add keys may multiply.
+    ExpectTrue("percent mult eligible", mc::Eligible("mod_ships_upkeep_mult", 21, 1u));
+    ExpectTrue("percent non-mult eligible", mc::Eligible("MOD_POP_HAPPINESS", 17, 1u | 2u));
+    ExpectTrue("non-percent rejected", !mc::Eligible("MOD_PLANET_DEFENSE_ARMIES_ADD", 29, 0u));
+    ExpectTrue("non-percent without _add rejected", !mc::Eligible("MOD_COUNTRY_LEADER_POOL_SIZE", 28, 2u));
+    ExpectTrue("percent _add rejected (lower)", !mc::Eligible("mod_ship_shield_hardening_add", 29, 1u));
+    ExpectTrue("percent _add rejected (upper)", !mc::Eligible("MOD_HABITABILITY_FLOOR_ADD", 26, 1u));
+    ExpectTrue("short name eligible if percent", mc::Eligible("add", 3, 1u));
+
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

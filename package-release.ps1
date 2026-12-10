@@ -2,7 +2,7 @@ param([string]$Tag)
 
 $ErrorActionPreference = 'Stop'
 $versionHeader = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'src/core/release_version.h')
-if ($versionHeader -notmatch '(?m)^#define SEF_RELEASE_VERSION "([0-9]+\.[0-9]+\.[0-9]+)"\s*$') {
+if ($versionHeader -notmatch '(?m)^#define SEF_RELEASE_VERSION "([0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?)"\s*$') {
     throw 'Invalid SEF_RELEASE_VERSION'
 }
 $expectedTag = "v$($Matches[1])"

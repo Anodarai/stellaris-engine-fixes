@@ -87,8 +87,10 @@ inline constexpr size_t kSpyNetActiveOpsCount = 0x74;  // CSpyNetwork::_ActiveOp
 inline constexpr size_t kScopeRefType = 0x08;          // CScopeObjectReference::_eScopeType
 inline constexpr size_t kScopeRefObjectId = 0x10;      // CScopeObjectReference::_nObjectID
 inline constexpr size_t kScopeRefLocalObject = 0x1c;   // CScopeObjectReference::_pLocalObject
-inline constexpr size_t kOpTypeDbArrayData = 0x50;     // TSingleObjectGameDatabase::_Array._pData
-inline constexpr size_t kOpTypeDbArrayCount = 0x5c;    // TSingleObjectGameDatabase::_Array._nSize
+// Inside NParserUtil::ReadKeyReference<CEspionageOperationTypeDatabase> (called by ReadCommandMember):
+//   mov esi, [r15+count] ; test esi, esi ; jle ... ; mov r12, [r15+data]
+//   0x50/0x5c in 4.5.x, 0x58/0x64 in 4.6.x.
+inline constexpr char kReadKeyRefArray[] = "41 8B 77 ?? 85 F6 7E ?? 4D 8B 67 ??";
 
 struct Locations {
     uint8_t* createOp = nullptr;
@@ -106,6 +108,8 @@ struct Locations {
     uint8_t* checkBoxSetState = nullptr;
     uint8_t* textBoxInstantiate = nullptr;
     size_t checkBoxState = 0;
+    size_t opTypeDbArrayData = 0;
+    size_t opTypeDbArrayCount = 0;
 };
 
 inline bool Locate(const locate::Image& image, Locations& out, std::string& error) {
@@ -183,6 +187,18 @@ inline bool Locate(const locate::Image& image, Locations& out, std::string& erro
 
     // From CCreateEspionageOperationCommand::ReadCommandMember:
     found.opTypeDatabase = reinterpret_cast<uint8_t**>(locate::RelTarget(readCmd + 0x3a, readCmd + 0x3e));
+    auto* readKeyRef = locate::RelTarget(readCmd + 0x42, readCmd + 0x46);
+    auto* arrayLoad = uishortcuts::InFunction(readKeyRef, 0xc0, kReadKeyRefArray);
+    if (!arrayLoad) {
+        error = "CEspionageOperationTypeDatabase::_Array offsets not found";
+        return false;
+    }
+    found.opTypeDbArrayCount = arrayLoad[3];
+    found.opTypeDbArrayData = arrayLoad[11];
+    if (found.opTypeDbArrayCount != found.opTypeDbArrayData + 0x0c) {
+        error = "CEspionageOperationTypeDatabase::_Array offset cross-check failed";
+        return false;
+    }
 
     out = found;
     return true;

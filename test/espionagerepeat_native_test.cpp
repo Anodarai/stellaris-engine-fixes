@@ -22,8 +22,9 @@ int main(int argc, char** argv) {
     std::printf("create=%zx abort=%zx observed=%zx ctor=%zx valid=%zx alloc=%zx post=%zx\n", rva(l.createOp),
                 rva(l.abortOp), rva(l.accessLocalObserved), rva(l.cmdCtor), rva(l.cmdIsValid), rva(l.allocate),
                 rva(l.postCommand));
-    std::printf("gameState=%zx opDb=%zx spyNetDb=%zx opTypeDb=%zx checkState=%zx\n", rva(l.gameState),
-                rva(l.opDatabase), rva(l.spyNetworkDatabase), rva(l.opTypeDatabase), l.checkBoxState);
+    std::printf("gameState=%zx opDb=%zx spyNetDb=%zx opTypeDb=%zx array=%zx/%zx checkState=%zx\n", rva(l.gameState),
+                rva(l.opDatabase), rva(l.spyNetworkDatabase), rva(l.opTypeDatabase), l.opTypeDbArrayData,
+                l.opTypeDbArrayCount, l.checkBoxState);
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
     const size_t imageSize = nt->OptionalHeader.SizeOfImage;
     for (auto* g : {l.gameState, l.opDatabase, l.spyNetworkDatabase, l.opTypeDatabase}) {

@@ -21,7 +21,7 @@ correctly in a running campaign.
   [Script storage](docs/script-storage.md) · [Development](docs/development.md) ·
   [Benchmarks](BENCHMARKS.md)
 
-Features marked **NEW** were added in **v0.4.4-beta.1**. Stellaris 4.6.2 (Steam and GOG) is supported.
+Features marked **NEW** were added in **v0.4.4**. Stellaris 4.6.2 (Steam and GOG) is supported.
 
 ---
 

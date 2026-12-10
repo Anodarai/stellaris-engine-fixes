@@ -19,7 +19,8 @@ EspCreateOpFn g_origEspCreateOp = nullptr;
 EspAbortOpFn g_origEspAbortOp = nullptr;
 
 struct EspionageRepeatControl {
-    const void* const* vtable = nullptr;
+    using Callback = void (*)(EspionageRepeatControl*, const void*);
+    const Callback* vtable = nullptr;
     uint8_t* view = nullptr;
     uint8_t* box = nullptr;         // CCheckBox* (CNavigable at +0, CGuiObject at +8)
     uint8_t* label = nullptr;       // CInstantTextBox*
@@ -128,8 +129,8 @@ const uint8_t* EspFindOperationType(std::string_view key) {
         uint8_t* db = *g_espRepeat.opTypeDatabase;
         if (!db)
             return nullptr;
-        auto** data = *reinterpret_cast<const uint8_t***>(db + espionagerepeat::kOpTypeDbArrayData);
-        const int32_t count = *reinterpret_cast<const int32_t*>(db + espionagerepeat::kOpTypeDbArrayCount);
+        auto** data = *reinterpret_cast<const uint8_t***>(db + g_espRepeat.opTypeDbArrayData);
+        const int32_t count = *reinterpret_cast<const int32_t*>(db + g_espRepeat.opTypeDbArrayCount);
         if (!data || count <= 0 || count > 4096)
             return nullptr;
         for (int32_t i = 0; i < count; ++i) {
@@ -390,19 +391,29 @@ void EspCheckboxClickImpl(EspionageRepeatControl* ctrl) {
     }
 }
 
-void EspCheckboxClick(EspionageRepeatControl* ctrl) {
-    __try {
+void EspCheckboxClickCpp(EspionageRepeatControl* ctrl) {
+    try {
         EspCheckboxClickImpl(ctrl);
+    } catch (...) {
+        Log(LogLevel::Error, "espionage_repeat", "exception handling Repeat checkbox click");
+    }
+}
+
+void EspCheckboxClick(EspionageRepeatControl* ctrl, const void*) {
+    __try {
+        EspCheckboxClickCpp(ctrl);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log(LogLevel::Error, "espionage_repeat", "fault handling Repeat checkbox click");
     }
 }
 
-void* EspObserverDestroy(void* self, unsigned) {
-    return self;
+void EspObserverIgnore(EspionageRepeatControl*, const void*) {
 }
-const void* const kEspObserverVtable[] = {reinterpret_cast<const void*>(&EspObserverDestroy),
-                                          reinterpret_cast<const void*>(&EspCheckboxClick)};
+// CButtonObserver / CCheckBoxObserver has 17 virtual slots (clicks arrive at slot 1).
+const EspionageRepeatControl::Callback kEspObserverVtable[] = {
+    EspObserverIgnore, EspCheckboxClick,  EspObserverIgnore, EspObserverIgnore, EspObserverIgnore, EspObserverIgnore,
+    EspObserverIgnore, EspObserverIgnore, EspObserverIgnore, EspObserverIgnore, EspObserverIgnore, EspObserverIgnore,
+    EspObserverIgnore, EspObserverIgnore, EspObserverIgnore, EspObserverIgnore, EspObserverIgnore};
 
 // ---- Create and Abort hooks ----
 
@@ -806,7 +817,8 @@ void InstallEspionageRepeat(HMODULE self, const locate::Image& image) {
     g_hubs.SubscribeFrame("espionage_repeat", &EspionageRepeatFrameCb);
     Log(LogLevel::Info, "espionage_repeat",
         "on; Repeat checkbox on espionage operations (create +%llX, abort +%llX, opDb +%llX, spyNetDb +%llX, "
-        "opTypeDb +%llX)",
+        "opTypeDb +%llX array +0x%zx/+0x%zx)",
         Rva(g_espRepeat.createOp), Rva(g_espRepeat.abortOp), Rva(g_espRepeat.opDatabase),
-        Rva(g_espRepeat.spyNetworkDatabase), Rva(g_espRepeat.opTypeDatabase));
+        Rva(g_espRepeat.spyNetworkDatabase), Rva(g_espRepeat.opTypeDatabase), g_espRepeat.opTypeDbArrayData,
+        g_espRepeat.opTypeDbArrayCount);
 }

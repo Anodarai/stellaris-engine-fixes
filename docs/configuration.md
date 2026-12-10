@@ -254,6 +254,6 @@ With the supplied INI the AI, numeric and fleet automation settings are on, so t
 
 | Setting | Default | Effect |
 |---|---:|---|
-| `check_on_startup` | `1` | When `sef-updater.exe` is installed beside the DLL, checks the latest GitHub release at startup and offers it if it supports this copy of `stellaris.exe`. Installation asks first and happens after Stellaris exits. `0` disables the check. |
+| `check_on_startup` | `1` | When `sef-updater.exe` is installed beside the DLL, checks the latest stable GitHub release at startup and offers it if it supports this copy of `stellaris.exe`. Beta pre-releases (`vX.Y.Z-beta.N`) are never offered automatically when your installed mod already supports your Stellaris build; if your Stellaris build is unsupported and no newer stable release supports it, a compatible newer beta is offered with an explicit warning that it is untested and may break. Installation asks first and happens after Stellaris exits. `0` disables the check. |
 
 Return to the [README](../README.md) for installation, the feature overview and included mods.

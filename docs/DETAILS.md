@@ -71,9 +71,9 @@ Copy any folder from `mods/` into `Documents\Paradox Interactive\Stellaris\mod\`
 ## Game Compatibility & Updater
 
 - The DLL checks the SHA-256 of `stellaris.exe` against its allowlist (Windows Steam & GOG 4.5.2–4.6.1, Steam 4.6.2). Unsupported builds run vanilla without patching.
-- Place `sef-updater.exe` beside `winmm.dll` with `[updates] check_on_startup=1` to check GitHub releases at startup, verify SHA-256 digests, merge new INI defaults while preserving your settings, and back up replaced files with `.previous`.
+- Place `sef-updater.exe` beside `winmm.dll` with `[updates] check_on_startup=1` to check GitHub releases at startup, verify SHA-256 digests, merge new INI defaults while preserving your settings, and back up replaced files with `.previous`. Stable builds do not auto-update to beta pre-releases (`vX.Y.Z-beta.N`); if the installed DLL does not support the current `stellaris.exe` and no newer stable release does, the updater offers the newest compatible beta with a warning that it is untested and may break.
 - Manual INI merge: `sef-updater.exe --merge-ini "C:\Downloads\stellaris-engine-fixes.ini"`.
-- Release packaging: set `SEF_RELEASE_VERSION` in `src/core/release_version.h` and push the matching `vX.Y.Z` tag. The release workflow runs `package-release.ps1`, the tests that need no game executable, and publishes the ZIP and its `-game-sha256.txt` with `release-notes/vX.Y.Z.md`.
+- Release packaging: set `SEF_RELEASE_VERSION` in `src/core/release_version.h` (`X.Y.Z` for stable, `X.Y.Z-beta.N` for a beta pre-release) and push the matching `v...` tag. The release workflow runs `package-release.ps1`, the tests that need no game executable, and publishes the ZIP and its `-game-sha256.txt` with `release-notes/<tag>.md` (as a GitHub pre-release for `-beta.N` tags, or as Latest for stable tags).
 
 ## Build & Test
 

@@ -1,6 +1,6 @@
 # Stellaris Engine Fixes
 
-A native `winmm.dll` proxy for **Stellaris on Windows (Steam and GOG 4.5.2–4.6.1, Steam 4.6.2)**: performance
+A native `winmm.dll` proxy for **Stellaris on Windows (Steam and GOG 4.5.2–4.6.2)**: performance
 optimizations, interface additions, AI and numeric overflow fixes, fleet automation options and
 opt-in gameplay tweaks. It changes the running game in memory; `stellaris.exe` on disk is untouched.
 
@@ -21,7 +21,7 @@ correctly in a running campaign.
   [Script storage](docs/script-storage.md) · [Development](docs/development.md) ·
   [Benchmarks](BENCHMARKS.md)
 
-Features marked **NEW** were added in **v0.4.4-beta.1**. Steam Stellaris 4.6.2 support arrived in v0.4.3.
+Features marked **NEW** were added in **v0.4.4-beta.1**. Stellaris 4.6.2 (Steam and GOG) is supported.
 
 ---
 

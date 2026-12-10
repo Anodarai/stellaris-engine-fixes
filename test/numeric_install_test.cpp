@@ -123,7 +123,8 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 2)
         return 2;
     auto game = gameversion::Read(argv[1]);
-    const bool is462 = !strcmp(game.hash, "acacab222b23eac42b350ce6f0eb951b036cde3c6f282625dee33b2b3e710f38");
+    const bool is462 = !strcmp(game.hash, "acacab222b23eac42b350ce6f0eb951b036cde3c6f282625dee33b2b3e710f38") ||
+                       !strcmp(game.hash, "290774e81ee6fbec7e10c161acce19e78caeedbce48fe3b06e4f0fdbb78727bd");
     const bool is461 = is462 ||
                        !strcmp(game.hash, "9b78ebc26d2a11e08a9d19bd158cae23e3b01797eb96505c775311f375948c8f") ||
                        !strcmp(game.hash, "2ba71a3d136941267fc15bbb62ec0269e7eb1dab27ad618398ffd3ccbad0f083");

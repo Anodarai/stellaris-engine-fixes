@@ -88,12 +88,21 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $isBeta = $tag -cmatch '-beta\.[1-9][0-9]*$'
           $notes = "release-notes/$tag.md"
-          $noteArgs = if (Test-Path $notes) { @("--notes-file", $notes) } else { @("--generate-notes") }
-          $releaseTypeArgs = if ($isBeta) { @("--prerelease") } else { @("--latest") }
-          gh release create $tag `
-            "build/stellaris-engine-fixes-$tag.zip" `
-            "build/stellaris-engine-fixes-$tag-game-sha256.txt" `
-            --verify-tag `
-            --title $tag `
-            @releaseTypeArgs `
-            @noteArgs
+          $ghArgs = @(
+            "release", "create", $tag,
+            "build/stellaris-engine-fixes-$tag.zip",
+            "build/stellaris-engine-fixes-$tag-game-sha256.txt",
+            "--verify-tag",
+            "--title", $tag
+          )
+          if ($isBeta) {
+            $ghArgs += "--prerelease"
+          } else {
+            $ghArgs += "--latest"
+          }
+          if (Test-Path $notes) {
+            $ghArgs += @("--notes-file", $notes)
+          } else {
+            $ghArgs += "--generate-notes"
+          }
+          gh @ghArgs

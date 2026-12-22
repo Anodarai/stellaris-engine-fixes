@@ -1,5 +1,6 @@
 #pragma once
 #include "combatmath.h"
+#include "shipreuse.h"
 #include "../numericpatch.h"
 #include "shipformula_patterns.h"
 namespace shipformula {
@@ -10,11 +11,22 @@ struct Locations {
     const int64_t* defines[6]{};
     const int64_t* constants[4]{};
 };
+struct Inputs {
+    int64_t values[6];
+    combatmath::Defines defines;
+    int64_t allowZeroDamage;
+};
+inline int64_t Calculate(const Inputs& in) {
+    return combatmath::Formula(in.values, in.allowZeroDamage != 0, in.defines);
+}
 inline bool Hook(numericpatch::Context& c, const void* data) {
     try {
         const auto& l = *static_cast<const Locations*>(data);
-        combatmath::Defines d{*l.defines[0], *l.defines[1], *l.defines[2], *l.defines[3], *l.defines[4], *l.defines[5]};
-        int64_t value = combatmath::Formula(reinterpret_cast<const int64_t*>(c.rdx), (c.r8 & 255) != 0, d);
+        Inputs in{};
+        in.defines = {*l.defines[0], *l.defines[1], *l.defines[2], *l.defines[3], *l.defines[4], *l.defines[5]};
+        in.allowZeroDamage = (c.r8 & 255) != 0;
+        std::memcpy(in.values, reinterpret_cast<const void*>(c.rdx), sizeof in.values);
+        int64_t value = shipreuse::Formula(shipreuse::power, in, Calculate);
         *reinterpret_cast<int64_t*>(c.rcx) = value;
         c.rax = c.rcx;
         return true;

@@ -11,6 +11,11 @@
 //   - the frame limiter's cap (g_vMaxFPS) is set to 0, so frames don't sleep.
 // Everything else in a frame still runs: the command pass with its after-command modifier refresh,
 // CheckTick, the UI update and the autosave. The main menu and the load screens draw as usual.
+//   draw_every_seconds=5  (default) still lets RenderInternal run once that many seconds have
+//                   passed since it last ran. Without drawn frames the process's committed memory
+//                   grew by about 0.5 GB per game year on a huge 2300 save (70 GB by 2346), while
+//                   a drawing game stayed flat: what a drawn and presented frame releases piles
+//                   up. 0: never draw (the old behaviour).
 //   hide_window=1   (default) keeps the game's windows hidden: ShowWindow and SetWindowPos called
 //                   from stellaris.exe never show a top-level window.
 //   device=warp     creates the Direct3D 11 device on WARP (the CPU rasterizer) instead of the GPU.
@@ -41,6 +46,7 @@ struct HeadlessSettings {
     int statusSeconds = 5;
     bool console = true;
     int runSpeed = 0;
+    LONGLONG drawEvery = 0; // QPC ticks between the frames RenderInternal still draws; 0: none
 };
 HeadlessSettings g_headless;
 locate::HeadlessLocations g_headlessAt;
@@ -49,6 +55,8 @@ using RenderInternalFn = void(__fastcall*)(void* idler, bool paced);
 RenderInternalFn g_origRenderInternal = nullptr;
 bool g_headlessFrames = false;
 uint64_t g_headlessSkippedRenders = 0;
+uint64_t g_headlessDrawnRenders = 0;
+LONGLONG g_headlessLastDraw = 0;
 
 bool HeadlessRenderFilter(void*) {
     return !g_headlessFrames;
@@ -61,8 +69,14 @@ void HeadlessFrameCb(uint8_t* idler, void*) {
 
 void __fastcall RenderInternalHook(void* idler, bool paced) {
     if (g_headlessFrames && GetCurrentThreadId() == g_mainThread) {
-        ++g_headlessSkippedRenders;
-        return;
+        const LONGLONG now = g_headless.drawEvery ? Now() : 0;
+        if (!g_headless.drawEvery || now - g_headlessLastDraw < g_headless.drawEvery) {
+            ++g_headlessSkippedRenders;
+            return;
+        }
+        // A real frame now and then releases what the skipped ones leave behind (see draw_every_seconds).
+        g_headlessLastDraw = now;
+        ++g_headlessDrawnRenders;
     }
     g_origRenderInternal(idler, paced);
 }
@@ -128,10 +142,10 @@ void WriteStatus(uint8_t* idler, uint8_t* state, LONGLONG now) {
         sprintf_s(speedText, "speed %d", speed + 1);
     }
     char line[256];
-    sprintf_s(line, "%s, %.2f days/s, %s, %d fleets, %d ships, %.1f GB, up %.0f s",
+    sprintf_s(line, "%s, %.2f days/s, %s, %d fleets, %d ships, %.1f GB used, %.1f GB committed, up %.0f s",
               dated ? FormatDate(date).c_str() : "no date", rate, speedText,
               g_fleet.fleetDb ? CountLive(g_fleet.fleetDb) : -1, g_fleet.shipDb ? CountLive(g_fleet.shipDb) : -1,
-              memory.WorkingSetSize / 1e9, Seconds(now - g_status.start));
+              memory.WorkingSetSize / 1e9, memory.PagefileUsage / 1e9, Seconds(now - g_status.start));
     Log(LogLevel::Info, "status", "%s", line);
     if (g_status.console) {
         char title[300];
@@ -363,6 +377,8 @@ void InstallHeadless(HMODULE self, const locate::Image& img) {
     }
     g_headless.statusSeconds = (std::max)(0, (std::min)(IniInt(self, "headless", "status_seconds", 5), 3600));
     g_status.every = g_qpcFreq.QuadPart * g_headless.statusSeconds;
+    const int drawSeconds = (std::max)(0, (std::min)(IniInt(self, "headless", "draw_every_seconds", 5), 3600));
+    g_headless.drawEvery = g_qpcFreq.QuadPart * drawSeconds;
     g_status.start = Now();
     g_headless.console = IniOn(self, "headless", "console", true);
     if (g_headless.console)
@@ -379,8 +395,8 @@ void InstallHeadless(HMODULE self, const locate::Image& img) {
     if (g_headlessAt.maxFps)
         *g_headlessAt.maxFps = 0.0f;
     Log(LogLevel::Info, "headless",
-        "on: RenderInternal +%llX skipped, frames inside ticks skipped, g_vMaxFPS +%llX held at 0; window %s, device %s, "
-        "sound %s",
-        Rva(g_headlessAt.renderInternal), Rva(g_headlessAt.maxFps), g_headless.hideWindow ? "hidden" : "shown",
+        "on: RenderInternal +%llX skipped (drawn every %d s), frames inside ticks skipped, g_vMaxFPS +%llX held at 0; "
+        "window %s, device %s, sound %s",
+        Rva(g_headlessAt.renderInternal), drawSeconds, Rva(g_headlessAt.maxFps), g_headless.hideWindow ? "hidden" : "shown",
         g_headless.warp ? "WARP" : "GPU", g_headless.sound ? "on" : "off");
 }

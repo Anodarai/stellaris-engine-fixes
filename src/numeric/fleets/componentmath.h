@@ -1,6 +1,7 @@
 // Weapon and strike-craft damage producers, retaining native decimal division rounding.
 #pragma once
 #include "../numericbig.h"
+#include "shipreuse.h"
 #include "../numericpatch.h"
 #include "components_patterns.h"
 #include "mean_patterns.h"
@@ -36,42 +37,81 @@ struct Locations {
     // Defines at 558,560,568,570,578,580,588,590,598,5a0 in the reviewed build.
     const int64_t* defines[10]{};
 };
-inline Integer Damage(const Locations& l, const uint8_t* component, bool strike, bool weighted) {
+// The snapshot is both the cache key and the only input to the arithmetic.
+// Unused fields stay zero. All offsets are in the same layout as the locators.
+struct Inputs {
+    int64_t strike, weighted;
+    int64_t damage[2], interval, cooldown[2], scale;
+    int64_t terms[6], weightScale, reduction, category;
+    int64_t defines[10];
+};
+inline Inputs Capture(const Locations& l, const uint8_t* component, bool strike, bool weighted) {
     auto field = [&](size_t offset) { return component + (offset - l.fieldShift); };
-    auto value = [&](size_t offset) { return Integer(Read<int64_t>(field(offset), 0)); };
-    auto factor = [&](size_t index) { return Integer(*l.defines[index]); };
-    Integer result;
+    auto value = [&](size_t offset) { return Read<int64_t>(field(offset), 0); };
+    Inputs in{};
+    in.strike = strike;
+    in.weighted = weighted;
+    std::memcpy(in.damage, field(strike ? 0x1250 : 0x1218), sizeof in.damage);
+    in.interval = value(strike ? 0x11e8 : 0x11e0);
     if (strike) {
-        result = Mean(field(0x1250)) * Integer(Read<int>(field(0x11c8), 0));
-        auto denominator = value(0x11e8);
+        in.scale = Read<int>(field(0x11c8), 0);
+    } else {
+        std::memcpy(in.cooldown, field(0x11d0), sizeof in.cooldown);
+        in.scale = value(0x11f8);
+    }
+    if (weighted) {
+        constexpr size_t offsets[2][6] = {
+            {0x1248, 0x1250, 0x11e8, 0x1230, 0x1240, 0x1238},
+            {0x1280, 0x11f0, 0x1260, 0x1268, 0x1278, 0x1270}};
+        for (size_t i = 0; i < 6; ++i)
+            in.terms[i] = value(offsets[strike][i]);
+        if (!strike)
+            in.weightScale = value(0x1258);
+        in.reduction = value(strike ? 0x1210 : 0x1200);
+        in.category = *field(strike ? 0x11e0 : 0x1330);
+        for (size_t i = 0; i < 10; ++i)
+            in.defines[i] = *l.defines[i];
+    }
+    return in;
+}
+inline Integer Calculate(const Inputs& in) {
+    auto mean = [](const int64_t* range) { return Integer(range[0]) + Integer(range[1]) / Integer(2); };
+    auto term = [&](size_t i) { return Integer(in.terms[i]); };
+    auto factor = [&](size_t i) { return Integer(in.defines[i]); };
+    Integer result;
+    if (in.strike) {
+        result = mean(in.damage) * Integer(in.scale);
+        auto denominator = Integer(in.interval);
         if (!denominator.Positive())
             denominator = Integer(100000);
         result = Divide(result, denominator);
     } else {
-        auto denominator = (value(0x11e0) + Mean(field(0x11d0))) / Integer(10);
+        auto denominator = (Integer(in.interval) + mean(in.cooldown)) / Integer(10);
         if (denominator < Integer(100))
             denominator = Integer(100);
-        result = Mul(Divide(Mean(field(0x1218)), denominator), value(0x11f8));
+        result = Mul(Divide(mean(in.damage), denominator), Integer(in.scale));
     }
-    if (!weighted)
+    if (!in.weighted)
         return result;
     Integer weights;
-    if (strike) {
-        weights = Integer(100000) + Mul(value(0x1280), factor(9)) + Divide(value(0x11f0), factor(3)) +
-                  Mul(value(0x1260) - Integer(100000), factor(6)) + Mul(value(0x1268) - Integer(100000), factor(5)) +
-                  Mul(value(0x1278), factor(8)) + Mul(value(0x1270) - Integer(100000), factor(7));
+    if (in.strike) {
+        weights = Integer(100000) + Mul(term(0), factor(9)) + Divide(term(1), factor(3)) +
+                  Mul(term(2) - Integer(100000), factor(6)) + Mul(term(3) - Integer(100000), factor(5)) +
+                  Mul(term(4), factor(8)) + Mul(term(5) - Integer(100000), factor(7));
     } else {
-        weights = Integer(200000) + Mul(value(0x1248), factor(9)) + Mul(value(0x1250), factor(4)) +
-                  Divide(value(0x11e8), factor(3)) + Mul(value(0x1230) - Integer(100000), factor(5)) +
-                  Mul(value(0x1240), factor(8)) + Mul(value(0x1238) - Integer(100000), factor(7));
-        weights = Mul(weights, value(0x1258));
+        weights = Integer(200000) + Mul(term(0), factor(9)) + Mul(term(1), factor(4)) +
+                  Divide(term(2), factor(3)) + Mul(term(3) - Integer(100000), factor(5)) +
+                  Mul(term(4), factor(8)) + Mul(term(5) - Integer(100000), factor(7));
+        weights = Mul(weights, Integer(in.weightScale));
     }
     result = Mul(result, weights);
-    result = Mul(result, Integer(100000) + Mul(Integer(100000) - value(strike ? 0x1210 : 0x1200), factor(2)));
-    uint8_t category = *field(strike ? 0x11e0 : 0x1330);
-    if (category == 1 || category == 2)
-        result = Mul(result, factor(category - 1));
+    result = Mul(result, Integer(100000) + Mul(Integer(100000) - Integer(in.reduction), factor(2)));
+    if (in.category == 1 || in.category == 2)
+        result = Mul(result, factor(in.category - 1));
     return result;
+}
+inline Integer Damage(const Locations& l, const uint8_t* component, bool strike, bool weighted) {
+    return shipreuse::Formula(shipreuse::component, Capture(l, component, strike, weighted), Calculate);
 }
 inline uint8_t* Relative(uint8_t* p, size_t offset) {
     return locate::RelTarget(p + offset, p + offset + 4);

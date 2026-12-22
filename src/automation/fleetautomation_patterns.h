@@ -16,6 +16,7 @@
 #include "fleetautomation.h"
 #include "../core/locate.h"
 #include "../interface/outlinerwars/outlinerwars_patterns.h"
+#include "../performance/outliner_patterns.h"
 
 namespace fleetautomation {
 
@@ -280,13 +281,7 @@ constexpr size_t kLandOrderPrologue = 6;
 constexpr char kClone[] =
     "48 8B D9 B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B F8 48 89 44 24 ?? 48 8B D3 48 8B C8 E8 ?? ?? ?? ?? 48 8D 05";
 
-// CShip::MoveToNewFleet (the upgrade's helper): CreateNewFleet(state, null design, country) (design
-// +6, state +13, the call +17), AddShip(fleet, ship, 0xf, 2) (+40), CopyFleetDataOnSplit(new, old)
-// (+51), then, with a ship in it (count +84), CreateName (+98).
-constexpr char kSplitFleet[] =
-    "4D 8B C6 48 8B 15 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B F0 41 B9 02 00 00 00 41 B0 0F 49 8B D5 "
-    "48 8B C8 E8 ?? ?? ?? ?? 49 8B D7 48 8B CE E8 ?? ?? ?? ?? 49 8D 97 ?? ?? ?? ?? 48 8D 4C 24 ?? E8 ?? ?? ?? ?? 90 "
-    "48 83 7C 24 ?? 00 75 ?? 83 BE ?? ?? ?? ?? 00 0F 84 ?? ?? ?? ?? 48 8B CE E8";
+// The preceding split is located with locate::kSplitFleet (outliner_patterns.h).
 // Then it sends the new fleet back to the nearest one with a CMergeFleetOrder: its size (+1), new
 // (+5), the country's id (+21) and the fleet's (+24), the null sub-order (+28), +0x18 (+52), the
 // vtable (+70), the fleet to join (+79), the country (+82), a flag (+85), and AddOrder (+101).
@@ -553,14 +548,14 @@ inline bool LoadsAddress(const uint8_t* begin, size_t size, const uint8_t* targe
     return false;
 }
 
-inline bool LocateMilitary(const locate::Image& img, Locations& l, std::string& error) {
+// CCountry::_pCountryType: the one is_country_type trigger whose tooltip says IS_COUNTRY_TYPE.
+// [ai_fixes] planet_automation uses it too.
+inline bool LocateCountryType(const locate::Image& img, size_t& countryType, std::string& error) {
     using namespace locate;
     using detail::Call;
     using detail::U32;
-
-    // The country's type: the one is_country_type trigger whose tooltip says IS_COUNTRY_TYPE.
     const uint8_t* text = FindDataString(img, "IS_COUNTRY_TYPE");
-    l.countryType = 0;
+    countryType = 0;
     int found = 0;
     for (uint8_t* p : FindInCode(img, kCountryTypeTrigger, 16)) {
         uint8_t* tooltip = p + kCountryTypeTooltip;
@@ -570,14 +565,25 @@ inline bool LocateMilitary(const locate::Image& img, Locations& l, std::string& 
                 helper = Call(q);
         }
         if (text && helper && LoadsAddress(helper, 0x200, text)) {
-            l.countryType = U32(p + 22);
+            countryType = U32(p + 22);
             ++found;
         }
     }
     if (found != 1) {
+        countryType = 0;
         error = "CIsCountryTypeTrigger: the country's type not found";
         return false;
     }
+    return true;
+}
+
+inline bool LocateMilitary(const locate::Image& img, Locations& l, std::string& error) {
+    using namespace locate;
+    using detail::Call;
+    using detail::U32;
+
+    if (!LocateCountryType(img, l.countryType, error))
+        return false;
 
     if (!MatchAt(l.calcDistance, Parse(kCalcDistanceBody))) {
         error = "CGalacticMapCache::CalcDistance: unexpected code";

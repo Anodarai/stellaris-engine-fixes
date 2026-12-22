@@ -20,21 +20,29 @@ if (!$hashes.Count -or ($hashes | Sort-Object -Unique).Count -ne $hashes.Count) 
     throw 'The supported game build list is empty or has duplicate hashes'
 }
 
-& (Join-Path $PSScriptRoot 'build.bat') release
-if ($LASTEXITCODE -ne 0) {
-    throw 'The release build failed'
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    & '.\build.bat' release
+    if ($LASTEXITCODE -ne 0) {
+        throw 'The release build failed'
+    }
+}
+finally {
+    Pop-Location
 }
 $build = Join-Path $PSScriptRoot 'build'
 $updater = Join-Path $build 'winmm/sef-updater.exe'
 if ((Start-Process -FilePath $updater -ArgumentList '--self-test' -PassThru -Wait -WindowStyle Hidden).ExitCode -ne 0) {
     throw 'Updater self-test failed'
 }
+& (Join-Path $PSScriptRoot 'updater/build-crash-reporter.ps1')
 
 $base = Join-Path $build "stellaris-engine-fixes-$Tag"
 $files = @(
     (Join-Path $build 'winmm/winmm.dll')
     (Join-Path $build 'winmm/stellaris-engine-fixes.ini')
     $updater
+    (Join-Path $build 'winmm/sef-crash-reporter.exe')
     (Join-Path $PSScriptRoot 'mods')
 )
 Compress-Archive -LiteralPath $files -DestinationPath "$base.zip" -Force

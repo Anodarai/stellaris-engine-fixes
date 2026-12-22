@@ -10,6 +10,7 @@ The default configuration enables interface improvements, performance changes, t
 
 | Setting | Default | Effect |
 |---|---:|---|
+| `fleet_sort` | `name` | Initial military outliner order. `name` sorts naturally with older fleets first when names match, `date` sorts oldest first, and `vanilla` restores the game's order. The **Name / Date / Game** header button cycles between them. With script storage enabled, the save keeps the choice and dates. For old saves, the oldest surviving ship supplies the initial fleet date. |
 | `remember_contacts_scroll` | `1` | Restores the Contacts list's scroll position. Closing Diplomacy returns to Contacts when Contacts opened it. |
 | `view_navigation` | `1` | Use the arrows, Tab or Shift+Tab to cycle through fleets of the same class, megastructures, and empires in Diplomacy. |
 | `trade_amount_entry` | `1` | Alt-click an amount or its **+** or **−** button in an empire deal or the market's monthly trade window to enter an amount in the game's text popup. The input receives keyboard focus automatically. |
@@ -22,7 +23,7 @@ The default configuration enables interface improvements, performance changes, t
 | `outliner_wars` | `1` | Adds a **Wars** group at the top of the outliner's Overview tab: one block per war (war exhaustion, battles, enemy fleets in or heading to your territory, planets invaded or bombarded, occupied systems and planets, unheld claims, recent battles) and a **Hostile** block for enemies you are not at war with. Click a war's title to collapse or expand it, anything else to centre the camera on it. Display only, refreshed once a second; the optional `sef_outliner_wars_ui_*` launcher mods give it one-line rows. The group can't be moved or hidden in the game's outliner options; turn it off here. |
 | `espionage_repeat` | `1` | Adds a **Repeat** checkbox next to *Commence When Ready* in the espionage operation window (Create and Ongoing). When checked, the spy network automatically relaunches the same operation (keeping its target and *Commence When Ready* state) on the next game day after it finishes, once costs, infiltration and cooldowns are met. Aborting or manually launching another operation clears it. Stored per save in the `sefdata` sidecar when `[script_storage] enabled=1`. |
 
-Fleet and megastructure outliner sorting currently have no individual configuration switches. They remain enabled while the DLL is installed and their required hooks are available.
+Megastructures use natural name order.
 
 ## Memory allocation — `[mimalloc]`
 
@@ -57,6 +58,19 @@ These options are intended to reduce repeated work while preserving simulation r
 | `batch_sidebar_layout` | `1` | Lays out the left sidebar once after its buttons are reinserted each frame, instead of after every button. `0` keeps the game's layout. |
 | `ai_distance_cache` | `1` | When an AI empire sorts its fleets by distance to a military target, measures each fleet's path once per sort instead of on every comparison. About 6.5% less time per day on a slow late-game save. |
 | `fast_ship_modifiers` | `1` | Every ship stat searches the ship's modifier list twice; both searches now run in one pass, 8 entries at a time (4 without AVX2). |
+| `fast_integer_division` | `1` | Speeds up exact division in the numeric fixes when the divisor magnitude fits in 32 bits. |
+| `fast_numeric_ship_modifiers` | `1` | Speeds up modifier lookups used by the numeric fixes for ship stats, damage and design calculations. |
+| `component_damage_cache` | `1` | Reuses weapon and strike craft damage for identical inputs. Requires one of the fleet arithmetic fixes. |
+| `ship_power_cache` | `1` | Reuses military power for identical formula inputs. Requires `fleet_power_arithmetic`. |
+| `ai_fleet_hull_cache` | `1` | Reuses current and maximum fleet hull totals during one empire's AI update. Requires `fleet_stat_arithmetic`. |
+| `fast_neutral_arithmetic` | `1` | Skips zero adjustments and scaling by zero or one in the fleet arithmetic fixes. |
+| `fast_modifier_merge` | `0` | Experimental. Speeds up some unscaled additions to modifier lists. |
+| `fast_modifier_clone` | `0` | Experimental, 4.6.0+. Shares copies of unchanged modifiers during a rebuild. Measured 3.6–4.9% less time per day on two year-2450 saves. |
+| `fast_design_values` | `1` | On 4.6.0+, reuses ship design values while their inputs stay the same, including when fleets merge. Measured 5.3% less time per day on a slow year-2450 save. |
+| `fast_trigger_dispatch` | `0` | Experimental. Speeds up Boolean triggers in plain AND trees. Timing varied from 7.0% less time per day on a slow year-2450 save to 3.4% more on a lighter save. |
+| `fast_combat_targets` | `0` | Experimental. Reuses identical placeholder rows during a combat targeting pass. |
+| `combat_controller_cache` | `0` | Experimental, single player only. Reuses controller flags during a fleet's targeting pass. |
+| `fast_bypass_lookup` | `0` | Experimental. Reuses bypass membership lookups within one path search. |
 | `fast_faction_approval` | `1` | Faction demand approval copied the empire's and the faction's whole modifier lists to read one value; the value is now read in place, about 6 times less work per call. Stellaris 4.6.0 and later. |
 | `fast_army_names` | `1` | Naming a new army goes through the names of every army the empire owns, building each name's text out of temporary strings; with many new armies at a month start that adds up. The same text is now written into one reused buffer. Same names; a few milliseconds per month start. |
 | `design_upkeep_once` | `1` | Computes each economic category's upkeep multipliers once inside a ship design's upkeep evaluation instead of once per component. Exact; helps both the AI and the interface. |
@@ -98,12 +112,13 @@ These switches add checks to their corresponding enabled performance feature and
 | `fast_token_rebuild_verify` | `0` | Runs the game's full keyword-table rebuild on every sixteenth incremental call and compares the resulting strings. |
 | `fast_deferred_unregister_verify` | `0` | Checks proposed skips against the actual deferred-reference list and calls the original unregister operation if a supposedly absent entry is found. |
 | `ai_distance_verify`, `fast_ship_modifiers_verify`, `fast_faction_approval_verify`, `fast_army_names_verify`, `fast_modifier_lookup_verify`, `fast_startup_lookups_verify`, `fast_script_reader_verify`, `design_upkeep_once_verify`, `latest_design_cache_verify`, `fleet_upgrade_cache_verify`, `cursor_path_cache_verify`, `tooltip_cache_verify` | `0` | Also run the game's own code for each answer, use the game's answer and log any difference. |
+| `fast_integer_division_verify`, `fast_numeric_ship_modifiers_verify`, `component_damage_cache_verify`, `ship_power_cache_verify`, `ai_fleet_hull_cache_verify`, `fast_neutral_arithmetic_verify`, `fast_modifier_merge_verify`, `fast_modifier_clone_verify`, `fast_design_values_verify`, `fast_trigger_dispatch_verify`, `fast_combat_targets_verify`, `combat_controller_cache_verify`, `fast_bypass_lookup_verify` | `0` | Compare the optimization with the original calculation or evaluation. Add these keys by hand when using the release INI. |
 
 The console command `sef_bench [seconds]` measures game-day throughput and time spent in simulation and rendering. It is unavailable in Ironman and multiplayer; command details and log formats are in [Development and diagnostics](development.md).
 
 ## Numeric fixes — `[numeric_fixes]`
 
-All settings in this section default to `1` from 0.4.1 (`0` before). These fixes address selected overflow paths that can become relevant with very large values, particularly in heavily modded games. Ordinary values are computed exactly as before; results change only where the game's own arithmetic would overflow. With the exception of `military_power_display`, they enter the mod's settings checksum when enabled.
+The numeric fixes are enabled by default except for the opt-in ship regeneration fix. These fixes address selected overflow paths that can become relevant with very large values, particularly in heavily modded games. Ordinary values are computed exactly as before; results change only where the game's own arithmetic would overflow. With the exception of `military_power_display`, they enter the mod's settings checksum when enabled.
 
 The fixes preserve the save format, but changed resource totals, calculations and resulting decisions can be saved normally. They do not enlarge every engine field or repair values already corrupted in a save, and they do not cover every arithmetic operation in Stellaris. Where a result cannot fit its existing storage, the applicable fix limits it to the representable range; paired fleet health totals may instead be scaled together to preserve their ratio.
 
@@ -121,6 +136,8 @@ The fixes preserve the save format, but changed resource totals, calculations an
 | `diplomatic_weight_arithmetic` | `1` | Protects base and final diplomatic weight, component/modifier totals, economic and technology scores, job weights and favor loans. It also covers vote sums, federation decisions and affected tooltip values, while retaining the game's final nonnegative limit. This option also installs the shared `fixed_point_conversion` fix even if that separate switch is `0`. |
 | `fleet_stat_arithmetic` | `1` | Protects maximum hull, armor and shield calculations and their fleet totals. When current and maximum totals cannot both fit, it scales the pair together to preserve the health ratio; ordinary totals retain their original values. |
 | `script_math_remainder` | `1` | In inline script math, `@[ x % 0 ]` gives `0` instead of crashing the game while it loads, and `x % -1` gives `0` instead of crashing for the most negative `x`. Remainders by zero are counted and logged as a warning. Changes results only where the game would crash. |
+| `remove_all_districts_guard` | `1` | Handles `remove_all_districts = yes` safely when a colony has no districts. |
+| `ship_regen_overflow` | `0` | Caps hull, armor or shields at their maximum when a positive regeneration or repair addition would overflow. An overflow can otherwise leave the ship at one hit point. |
 
 ## Script storage — `[script_storage]`
 
@@ -135,11 +152,14 @@ Multiplayer storage has not been tested in a multiplayer game. Its implementatio
 
 ## AI behavior — `[ai_fixes]`
 
-From 0.4.1 the AI options are on in the supplied INI (they were `0` before), except the experimental `ai_design_random_sections`; `0` keeps the game's behavior for any of them. They change how AI empires play. They preserve the save format, while their effects on the ongoing game can appear in subsequent saves. Enabled options are included in the settings checksum by default; multiplayer remains entirely untested.
+The standard AI fixes are enabled in the supplied INI. The experimental options and the separate
+multi-build switch are opt-in. These settings preserve the save format, and their effects on play
+can appear in subsequent saves. Enabled options enter the settings checksum by default.
 
 | Setting | Default | Effect |
 |---|---:|---|
 | `build_plan_keep` | `1` | Keeps a planet build plan until the AI replaces it the following month, rather than discarding it after the first weekly pass. Items whose planets are unavailable or already building something move to the end so other items can be attempted. |
+| `build_plan_multi_build` | `0` | Lets the AI's weekly build plan continue after a building or zone order, with at most one order per colony per week. |
 | `build_plan_skip_unaffordable` | `1` | Lets the weekly build-plan pass continue after an item it cannot order, including an unaffordable item. This can make the AI buy cheaper items instead of saving for the highest-priority one. |
 | `opportunist_wars` | `1` | Makes opportunist AI empires account for a prospective target's existing enemies when considering war, adding half those enemies' fleet power to the AI's side of the comparison. |
 | `war_distance_slope` | `1` | Applies the war-declaration distance penalty per jump beyond the configured threshold, instead of calculating it from the whole distance and immediately reaching the minimum score with the normal defines. |
@@ -157,6 +177,9 @@ From 0.4.1 the AI options are on in the supplied INI (they were `0` before), exc
 | `leave_war_enemy_claims` | `1` | An AI's wish to leave a war counts the enemy's claims on its systems, as the comment of `LEAVE_WAR_DESIRE_PER_ENEMY_CLAIM` says. The game counts the AI's own claims on the enemy instead, so an AI that claimed the enemy's systems wants out of the war (7 claims are enough) and is cheap to buy out of it, while the enemy's claims on its systems don't count. |
 | `rival_priority_to_neutral` | `1` | When an AI's roll drops its *Make rival* priority towards an empire, the priority becomes *Neutrality*. The game makes it *Make friend*, so a failed keep roll turns a rivalry straight into a wish for friendship. A later roll can still pick *Make friend*. |
 | `ai_design_random_sections` | `0` | When an AI designs a ship, its sections are picked at random, as the code intends; the game uses a fixed seed, so every AI design of a size and role gets the same sections. **Experimental:** in one 4.6.1 test the game paused itself a few days in with it on, for a reason not yet found. |
+| `housing_need_minus_idle` | `1` | Discounts idle pops when the AI computes a colony's housing need for its build plan, leaving more room for job-creating construction. |
+| `planet_automation` | `0` | Experimental. Lets regular AI empires use the game's colony automation alongside their build plans. Colony automation flags are saved. |
+| `economic_governor` | `0` | Experimental. Steers AI research, traditions, perks, colony designations, workforce, construction and upkeep budgets using reserves, production and colony needs. |
 
 ## Galaxy — `[galaxy]`
 
@@ -166,6 +189,31 @@ Both settings default to `0`. They change simulation results and enter the setti
 |---|---:|---|
 | `spawn_lane_clearance` | `0` | For a system created by `spawn_system` (not `move_system`), connects its hyperlane to the nearest possible system whose lane crosses no other lane and passes no other system within this many map units (`1`–`1000`; `3` is a suggested start). The game's choice stays when it is already clear or when no possible system is. Where the system goes and every random draw stay the game's, and lanes added with `add_hyperlane` are not changed. |
 | `fast_hyperlane_distances` | `0` | Brings the table of hyperlane distances between every two systems up to date instead of rebuilding it, whenever the galaxy has only grown since the last rebuild, as after `spawn_system`. Any other change, such as a removed lane or a loaded game, uses the game's own rebuild. Where two paths are within a few millionths of a map unit, the game's search can settle on either. |
+
+## Empire quotas — `[empire_quotas]`
+
+On 4.6.2 this applies to random empires when creating a galaxy. Fixed empires and empires added by
+origins are outside the quotas. The game falls back to its own choices for an empire if it cannot
+satisfy that empire's rule. Active rules enter the multiplayer checksum.
+
+| Setting | Default | Effect |
+|---|---:|---|
+| `enabled` | `0` | Applies the configured rules when generating a new galaxy. |
+| `include_player` | `1` | Includes the player's empire when it is randomly generated. |
+| `rule1`, `rule2`, … | unset | One rule per line. Use `min=N`, `max=N` or `percent=P` with ethics, authority, civics, origin, species class or nomad criteria. |
+
+```ini
+[empire_quotas]
+enabled=1
+include_player=0
+rule1=name=gestalt percent=34 ethics=ethic_gestalt_consciousness
+rule2=name=lithoid min=1 species_class=LITHOID origin=origin_subterranean
+```
+
+Use comma-separated values. `ethics` and `civics` require every listed key, while `ethics_any`
+and `civics_any` require at least one. `authority`, `origin` and `species_class` accept one of the
+listed values. Use `not_ethics`, `not_authority`, `not_civics`, `not_origin` or
+`not_species_class` for exclusions and `nomadic=yes` or `nomadic=no` to restrict by nomad status.
 
 ## Gameplay — `[gameplay]`
 
@@ -202,11 +250,12 @@ New toggles in the game's fleet automation settings (the gears beside a fleet's 
 
 ## Headless mode — `[headless]`
 
-For benchmarks and long unattended runs, not for playing. With `enabled=1`, a loaded game draws and presents nothing, frames no longer wait for vsync or the frame cap, and the simulation never stops to draw. Everything the simulation depends on still runs, so the results are those of a normal game. The main menu and loading screens draw as usual.
+For benchmarks and long unattended runs. With `enabled=1`, a loaded game skips most rendering and skips waiting for vsync or the frame cap. The main menu and loading screens draw as usual.
 
 | Setting | Default | Effect |
 |---|---:|---|
 | `enabled` | `0` | Turns headless mode on. |
+| `draw_every_seconds` | `5` | Draws a frame at this interval in wall-clock seconds to curb memory growth in long runs. `0` skips all loaded-game frames. |
 | `hide_window` | `1` | With `enabled=1`, keeps the game's windows hidden. |
 | `device` | empty | With `enabled=1`, `warp` creates the Direct3D 11 device on Windows' CPU renderer, so the game needs no GPU; loading is slower. |
 | `sound` | `0` | With `enabled=1`, `0` runs without an audio device. |
@@ -227,6 +276,9 @@ For benchmarks and long unattended runs, not for playing. With `enabled=1`, a lo
 | `spawn_trace` | `0` | Writes one line per system `spawn_system` creates, showing where its time went and whether its lane crosses others. The console command `sef_spawn test` measures the same without it. |
 | `hyperlane_distances_verify` | `0` | With `fast_hyperlane_distances=1`, also runs the game's own rebuild every time, logs any pairs that differ and keeps the game's table. As slow as the game. |
 | `frame_probe`, `frame_probe_effect_tick` | `0` | Measurements for development builds only (`build.bat dev`). |
+| `modifier_rebuild_causes` | `0` | Logs what started modifier graph rebuilds. |
+| `modifier_rebuild_causes_days` | `30` | Game-day interval between summaries. |
+| `modifier_rebuild_causes_detail` | `64` | Minimum nodes marked by a cascade before its call chain is logged. |
 
 The output is written to `stellaris-engine-fixes.log` beside the DLL. See [Development and diagnostics](development.md) for log levels, formatting and benchmark commands.
 
@@ -238,7 +290,7 @@ The output is written to `stellaris-engine-fixes.log` beside the DLL. See [Devel
 |---|---:|---|
 | `settings_in_checksum` | `1` | Adds enabled gameplay-changing settings to the game's checksum at startup. `0` leaves the checksum unchanged by this mechanism even when those settings differ, removing the intended compatibility check. |
 
-The fingerprint includes nonzero settings in `[numeric_fixes]`, `[ai_fixes]`, `[galaxy]`, `[gameplay]` and `[fleet_automation]` (with a hash of its lists), except the display-only `military_power_display`. It also includes `[script_storage] multiplayer=1` when storage is enabled. Unknown nonzero keys in the two fixes sections are included as well, so avoid leaving unused experimental settings there. With none of the included settings enabled, this mechanism does not change the game's checksum.
+The fingerprint includes nonzero settings in `[numeric_fixes]`, `[ai_fixes]`, `[galaxy]`, `[gameplay]` and `[fleet_automation]` (with a hash of its lists), except the display-only `military_power_display`. It also includes active empire quota rules. With script storage enabled, `[script_storage] multiplayer=1` enters the checksum. Unknown nonzero keys in the two fixes sections are included as well, so avoid leaving unused experimental settings there. With none of the included settings enabled, this mechanism does not change the game's checksum.
 
 The checksum records configured settings rather than proving that every requested hook installed successfully. Check the startup log for failures, particularly after a game update. Different settings are intended to prevent players from joining the same game, but this behavior and live synchronization still need multiplayer testing.
 
@@ -250,6 +302,14 @@ With the supplied INI the AI, numeric and fleet automation settings are on, so t
 |---|---:|---|
 | `keep_logs` | `1` | Each launch starts a new `stellaris-engine-fixes.log` and first moves the previous one to `sefdata\logs\` in the game folder, named after when it was last written (UTC). `0` overwrites the previous log. |
 | `old_logs_limit` | `10` | With `keep_logs=1`, how many old logs `sefdata\logs\` keeps; the oldest are deleted at launch. `0` keeps all. |
+
+## Crash reporting — `[crash_reporting]`
+
+| Setting | Default | Effect |
+|---|---:|---|
+| `github_reporter` | `1` | With `sef-crash-reporter.exe` beside `winmm.dll`, offers to open a GitHub issue draft after the game writes its local crash files. You review and submit the issue yourself. `0` or a missing helper uses the game's own crash reporter. |
+
+Install the helper manually from the release ZIP when upgrading through the updater.
 
 ## Updates — `[updates]`
 

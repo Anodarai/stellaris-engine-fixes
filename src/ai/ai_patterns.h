@@ -81,6 +81,10 @@ struct AiFixLocations {
     // and the loop's continue, which reloads the registers the check call clobbered.
     uint8_t* planStopJump = nullptr;
     uint8_t* planContinue = nullptr;
+    // 2.1 The weekly walk's item predicate and the exit just after it posts a command.
+    uint8_t* planCheckCall = nullptr;
+    uint8_t* planCheck = nullptr;
+    uint8_t* planMultiBuildJump = nullptr;
 
     // 2.17 CAIInteriorMinister::BuildColonizer's count of idle colony ships: `mov eax,[rdi+ships];
     // add r15d,eax` (9 bytes, replaced), rdi the fleet. Volatile registers are dead after it.
@@ -211,6 +215,12 @@ constexpr char kPlanWalkCheckCall460[] = "49 8B D6 48 8D 4D ?? E8 ?? ?? ?? ?? 84
 
 // In the walk: the loop's continue, rcx = [rsp+X] (+4), rdx reloaded, then the index is incremented.
 constexpr char kPlanWalkContinue[] = "48 8B 4C 24 ?? 48 8B 95 ?? ?? ?? ?? 41 FF C4";
+
+// AddAICommandWithCostForPosting(ai, &command), then test dil / jz (+17) to the out-of-line
+// destructor before Clear. Falling through destroys the same command inline, then loops.
+constexpr char kPlanMultiBuild[] =
+    "48 8D 55 ?? 48 8B 4D ?? E8 ?? ?? ?? ?? 90 40 84 FF 74 ?? 48 8D 05 ?? ?? ?? ?? 48 89 45 ?? "
+    "48 8B 4D ?? 48 3B 0D ?? ?? ?? ?? 74 0F 48 85 C9 74 0A 48 8B 01 BA 01 00 00 00 FF 10";
 
 // BuildColonizer: the end of a colony fleet's order walk (an order type compared, the next order
 // taken, its vtable asked), then the idle fleet's ships added: mov eax,[rdi+ships] (+30, the
@@ -417,6 +427,28 @@ inline bool LocatePlanSkip(const Image& img, AiFixLocations& out, std::string& e
     }
     out.planStopJump = call + 14;
     out.planContinue = cont;
+    out.planCheckCall = call + 7;
+    out.planCheck = target;
+    return true;
+}
+
+// The same item predicate is used with or without build_plan_skip_unaffordable.
+inline bool LocatePlanMultiBuild(const Image& img, AiFixLocations& out, std::string& error) {
+    if (!out.planCheckCall && !LocatePlanSkip(img, out, error))
+        return false;
+    uint8_t* p = FindOne(img, "the build plan's multi-building branch", kPlanMultiBuild, error);
+    if (!p)
+        return false;
+    // Both destructor paths use the command at [rbp+disp8]. The inline one compares its
+    // buildable with the same null instance as Clear and ends exactly at the loop increment.
+    if (p <= out.planStopJump || p + 58 != out.planContinue ||
+        p + 19 + static_cast<int8_t>(p[18]) != out.planClearCall - 14 ||
+        p[3] != p[29] || p[3] != out.planClearCall[-11] ||
+        RelTarget(p + 37, p + 41) != reinterpret_cast<uint8_t*>(out.nullBuildable)) {
+        error = "the build plan's command cleanup and exit don't agree";
+        return false;
+    }
+    out.planMultiBuildJump = p + 17;
     return true;
 }
 

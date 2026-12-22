@@ -8,7 +8,9 @@
 //                    tick pacing and the console command sef_bench (bench_runtime.inl)
 //   [ai_fixes]       gameplay fixes for the country AI (aifixes_runtime.inl, re/ai.md)
 //   [numeric_fixes]  wide arithmetic for huge numbers (numericfixes_runtime.inl and the economy/,
-//                    fleets/ and diplomacy/ parts it includes; scriptmath_runtime.inl for `%` by zero)
+//                    fleets/ and diplomacy/ parts it includes; scriptmath_runtime.inl for `%` by zero,
+//                    districtguard_runtime.inl for remove_all_districts on a colony without districts,
+//                    fleets/shipregen_runtime.inl for hit-point additions past the fixed-point range)
 //   [interface]      trade amounts, the planet queue shortcut, Contacts, view navigation, text selection
 //                    (interface_runtime.inl, interface_navigation.inl); starbase templates, the
 //                    shipyard checkbox and the ship design library (their *_runtime.inl files)
@@ -16,6 +18,8 @@
 //   [galaxy]         spawned systems' hyperlanes, the spawn_trace diagnostic and the console command
 //                    sef_spawn (spawnsystem_runtime.inl, hyperlanechoice.h), and the fast hyperlane
 //                    distance rebuild (hyperlanedistances_runtime.inl, hyperlanedistances.h)
+//   [empire_quotas]  how many of a new galaxy's random empires have which ethics, authority, civics,
+//                    origin or species class (empirequotas_runtime.inl, empirequotas.h)
 //   [gameplay]       opt-in changes to how the game plays: empire focus off (empirefocus_runtime.inl),
 //                    multiplying modifiers (modifiercurve_runtime.inl), stockpiles above their cap
 //                    that decay (stockpiledecay_runtime.inl)
@@ -53,14 +57,22 @@
 #include "performance/allocator.h"
 #include "core/release_version.h"
 #include "ai/aibossthreat.h"
+#include "ai/aihousingneed.h"
+#include "ai/aiplanetautomation.h"
+#include "ai/aigovernor.h"
+#include "ai/aigovernor_patterns.h"
+#include "ai/planorders.h"
 #include "ai/aifleettrace.h"
 #include "ai/aiwarguard.h"
 #include "core/game.h"
+#include "core/crashreport_patterns.h"
 #include "core/hooks.h"
 #include "core/hubs.h"
 #include "galaxy/hyperlanechoice.h"
 #include "galaxy/hyperlanedistances.h"
 #include "galaxy/spawnsystem_patterns.h"
+#include "galaxy/empirequotas.h"
+#include "galaxy/empirequotas_patterns.h"
 #include "gameplay/achievements_patterns.h"
 #include "gameplay/empirefocus_patterns.h"
 #include "gameplay/modifiercurve.h"
@@ -79,7 +91,7 @@
 #include "core/updatedialog_protocol.h"
 #include "storage/mpchecksum.h"
 #include "storage/mpstore.h"
-#include "performance/natsort.h"
+#include "performance/fleetsort.h"
 #include "performance/outliner_patterns.h"
 #include "performance/pathcache.h"
 #include "performance/saveformat.h"
@@ -90,6 +102,17 @@
 #include "performance/gui_cache_patterns.h"
 #include "performance/factionapproval.h"
 #include "performance/shipmodifier.h"
+#include "performance/modifiermerge.h"
+#include "performance/modifiermerge_patterns.h"
+#include "performance/modifierclone.h"
+#include "performance/modifierclone_patterns.h"
+#include "performance/designvalues.h"
+#include "performance/designvalues_patterns.h"
+#include "performance/rebuildcauses.h"
+#include "performance/rebuildcauses_patterns.h"
+#include "performance/triggerdispatch_patterns.h"
+#include "performance/combatwork.h"
+#include "performance/combatwork_patterns.h"
 #include "performance/speed_patterns.h"
 #include "performance/tick_patterns.h"
 #include "performance/headless.h"
@@ -119,6 +142,8 @@
 #include "numeric/diplomacy/diplodisplay.h"
 #include "numeric/diplomacy/federationsums.h"
 #include "numeric/scriptmath.h"
+#include "numeric/districtguard.h"
+#include "numeric/fleets/shipregen.h"
 #include "interface/uishortcuts.h"
 #include "interface/textselect.h"
 #include "interface/uinavigation_runtime.h"
@@ -533,11 +558,14 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 
 // [speed]: savings inside the simulation, then while the game loads.
 #include "performance/simulation_runtime.inl"
+#include "performance/numericspeed_runtime.inl"
 #include "performance/sidebar_runtime.inl"
 #include "performance/loadtime_runtime.inl"
 
 // Tick pacing and the console command sef_bench.
 #include "performance/bench_runtime.inl"
+#include "performance/fleethistory_runtime.inl"
+#include "performance/combatwork_runtime.inl"
 #include "performance/headless_runtime.inl"
 #include "performance/frameprobe_runtime.inl" // [diagnostics] frame_probe, after the bench hooks it reads
 #include "performance/save_runtime.inl"
@@ -547,6 +575,8 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 #include "numeric/numericfixes_runtime.inl"
 #include "performance/gui_caches_runtime.inl"
 #include "numeric/scriptmath_runtime.inl"
+#include "numeric/districtguard_runtime.inl"
+#include "numeric/fleets/shipregen_runtime.inl"
 
 // The AI fixes ([ai_fixes]; re/ai.md), the AI fleet trace and the income target shortcut.
 #include "ai/aifixes_runtime.inl"
@@ -558,12 +588,20 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 #include "galaxy/spawnsystem_runtime.inl"
 // fast_hyperlane_distances: the distance rebuild without its A* while the galaxy only grows.
 #include "galaxy/hyperlanedistances_runtime.inl"
+// [empire_quotas]: rules for a new galaxy's random empires (re/empire_quotas.md).
+#include "galaxy/empirequotas_runtime.inl"
 // [gameplay] disable_empire_focus: focus cards are never achieved.
 #include "gameplay/empirefocus_runtime.inl"
 // [gameplay] multiplicative_modifiers: listed modifier keys multiply their sources.
 #include "gameplay/modifiercurve_runtime.inl"
+#include "performance/modifiermerge_runtime.inl"
+#include "performance/modifierclone_runtime.inl"
+#include "performance/designvalues_runtime.inl"
+#include "performance/triggerdispatch_runtime.inl"
 // [gameplay] modifier_cascade_gate: skip country/relay modifier cascades when unchanged.
 #include "gameplay/modifiercascade_runtime.inl"
+// [diagnostics] modifier_rebuild_causes: what starts the modifier graph's rebuilds.
+#include "performance/rebuildcauses_runtime.inl"
 // [gameplay] stockpile_decay: stockpiles above their cap, decaying by the month's end.
 #include "gameplay/stockpiledecay_runtime.inl"
 // [achievements] allow_modded: achievements with a modified checksum.
@@ -579,6 +617,7 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 
 // Shared native GUI button and text-dialog helpers for the starbase and ship designer features.
 #include "interface/guihelpers_runtime.inl"
+#include "interface/fleetsort_runtime.inl"
 
 // Starbase templates, auto-upgrade and the shipyard checkbox (re/starbase_templates.md), then
 // the ship design library (re/ship_design_library.md).
@@ -616,6 +655,12 @@ void MaybeLogSummary() {
     LogAffordStats();
     LogAiDistanceStats();
     LogShipModifierStats();
+    LogModifierMergeStats();
+    LogModifierCloneStats();
+    LogDesignValuesStats();
+    LogTriggerDispatchStats();
+    combatwork_runtime::Summary();
+    numericspeed::Summary();
     LogFactionApprovalStats();
     LogArmyNameStats();
     LogIncomeStats();
@@ -737,12 +782,15 @@ void InstallGameRunningSignal() {
 
 #include "core/updatedialog_runtime.inl"
 #include "core/update_startup.inl"
+#include "core/crashreport_runtime.inl"
 
 // The hooks that log summaries run only in a game; this covers the load and the main menu.
 DWORD WINAPI SummaryThread(void*) {
     for (;;) {
         Sleep(30000);
         LogScriptMathStats(); // a warning, in every build
+        LogDistrictGuardStats(); // the same
+        LogShipRegenStats();
         MaybeLogSummary();
     }
 }
@@ -776,14 +824,17 @@ void Install(HMODULE self) {
     InstallHeadless(self, img); // after InstallBench: its RenderFrame and CheckTick hooks
     InstallSidebarLayout(self, img);
     InstallFrameProbe(self, img);
+    numericspeed::Install(self); // the hull cache shares the AI update hook
     InstallAiFixes(self, img); // after InstallBench: the AI schedule reads the date it finds
     InstallAiFleetTrace(self, img);
     InstallScriptStorage(self, img);
     InstallSpawnSystem(self, img); // after InstallBench: the console, tick and date hooks
     InstallFastDistances(self, img);
+    InstallEmpireQuotas(self, img);
     InstallEmpireFocus(self, img);
     InstallModifierCurve(self, img);
     InstallModifierCascade(self, img);
+    InstallRebuildCauses(self, img); // after InstallModifierCascade (both hook InvalidateChildren)
     InstallStockpileDecay(self, img); // after InstallBench: the new-day hook
     InstallAchievements(self, img);
     // [speed] inside the simulation.
@@ -792,6 +843,11 @@ void Install(HMODULE self) {
     InstallMegaAfford(self, img);
     InstallAiDistance(self, img);
     InstallShipModifiers(self, img);
+    InstallModifierMerge(self, img);
+    InstallModifierClone(self, img);
+    InstallDesignValues(self, img);
+    InstallTriggerDispatch(self, img);
+    combatwork_runtime::Install(self, img);
     InstallFactionApproval(self, img);
     InstallArmyNames(self, img);
     // [numeric_fixes], with the AI's income target shortcut among them.
@@ -818,6 +874,8 @@ void Install(HMODULE self) {
     InstallComponentDamage(self, img);
     InstallForecastArithmetic(self, img);
     InstallScriptMath(self, img);
+    InstallDistrictGuard(self, img);
+    InstallShipRegen(self, img);
     // [speed] while the game loads.
     InstallLexer(self, img);
     InstallLogNewlines(self, img);
@@ -836,6 +894,7 @@ void Install(HMODULE self) {
     // [interface].
     InstallContactsScroll(self, img);
     InstallViewNavigation(self, img);
+    InstallFleetSorting(self, img);
     InstallTradeAmount(self, img);
     InstallTextSelection(self, img);
     InstallStarbaseTemplates(self, img);
@@ -844,6 +903,7 @@ void Install(HMODULE self) {
     InstallEspionageRepeat(self, img);
     InstallUiCommandShortcuts(self, img);
     InstallUpdateDialog(self, img);
+    crashreport_runtime::Install(self, img);
     // Phase 2: freeze hub subscriber lists, validate/commit all staged hook chains, lock stubs RX.
     g_hubs.Freeze();
     if (!g_hooks.CommitBatch())
@@ -858,7 +918,7 @@ void Install(HMODULE self) {
     Log(LogLevel::Info, "startup", "dev build: statistics are collected and logged every 30 s");
     const bool summaries = true;
 #else
-    const bool summaries = g_scriptMathInstalled; // its warning is logged in every build
+    const bool summaries = g_scriptMathInstalled || g_districtGuardInstalled; // their warnings are logged in every build
 #endif
     if (summaries)
         StartThreadWhenGameRuns(&SummaryThread, nullptr, "periodic stats");

@@ -102,6 +102,73 @@ inline bool Locate(const Image& img, Locations& out, std::string& error) {
     return true;
 }
 
+// CShip::MoveToNewFleet (the upgrade's helper): CreateNewFleet(state, null design, country) (design
+// +6, state +13, the call +17), AddShip(fleet, ship, 0xf, 2) (+40), CopyFleetDataOnSplit(new, old)
+// (+51), then, with a ship in it (count +84), CreateName (+98).
+constexpr char kSplitFleet[] =
+    "4D 8B C6 48 8B 15 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B F0 41 B9 02 00 00 00 41 B0 0F 49 8B D5 "
+    "48 8B C8 E8 ?? ?? ?? ?? 49 8B D7 48 8B CE E8 ?? ?? ?? ?? 49 8D 97 ?? ?? ?? ?? 48 8D 4C 24 ?? E8 ?? ?? ?? ?? 90 "
+    "48 83 7C 24 ?? 00 75 ?? 83 BE ?? ?? ?? ?? 00 0F 84 ?? ?? ?? ?? 48 8B CE E8";
+
+struct FleetHistoryLocations {
+    uint8_t* create = nullptr;
+    size_t createStolen = 0;
+    uint8_t* merge = nullptr;
+    static constexpr size_t mergeStolen = 16; // stack store and seven pushes
+};
+
+inline bool LocateFleetHistory(const Image& img, const Locations& fleet, uint8_t** state,
+                               FleetHistoryLocations& out, std::string& error) {
+    auto* split = FindOne(img, "CShip::MoveToNewFleet", kSplitFleet, error);
+    if (!split)
+        return false;
+    if (RelTarget(split + 13, split + 17) != reinterpret_cast<uint8_t*>(state) ||
+        static_cast<size_t>(Disp32(split + 84)) != fleet.fleetShipCountOffset) {
+        error = "fleet split disagrees with game state or ship count";
+        return false;
+    }
+    out.create = RelTarget(split + 18, split + 22);
+    // Both stolen spans end with mov rdi,[rcx+disp32], no relative operands.
+    for (const auto& section : img.code) {
+        if (out.create < section.begin || out.create + 32 > section.end)
+            continue;
+        if (MatchAt(out.create, Parse("40 53 57 48 83 EC 38 48 8B B9 ?? ?? ?? ?? 48 89 6C 24 58 48 81 C7")))
+            out.createStolen = 14;
+        else if (MatchAt(out.create, Parse("48 89 4C 24 08 57 41 57 48 83 EC 48 48 8B B9 ?? ?? ?? ?? 4C 8B F9")))
+            out.createStolen = 19;
+    }
+    if (!out.createStolen) {
+        error = "unexpected CGameState::CreateNewFleet prologue";
+        return false;
+    }
+    // CFleet::MergeWith(source, target): reject galaxy movement, then read the target's position.
+    out.merge = FindOne(img, "CFleet::MergeWith",
+        "48 89 5C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 50 48 8B EA 4C 8B F1 "
+        "83 BA ?? ?? ?? ?? 04 0F 84 ?? ?? ?? ?? 48 8D 4A ?? 48 8B 01 FF 50 08 48 8B 15", error);
+    return out.merge != nullptr;
+}
+
+struct FleetHeader {
+    size_t window = 0, ownership = 0;
+};
+
+inline bool LocateFleetHeader(const Image& img, const Locations& fleet, FleetHeader& out, std::string& error) {
+    // UpdateEntry reads the window to look up "title" before dispatching UpdateInternal.
+    auto* title = FindOne(img, "outliner group title window",
+        "48 8B F1 48 8B 49 ?? 48 8B 01 4C 8B 80 D0 00 00 00 45 33 E4 44 89 65 A0 0F 57 C0", error);
+    if (!title)
+        return false;
+    auto branch = FindAll(fleet.fleetGroupUpdate, fleet.fleetGroupUpdate + 0x100,
+                          Parse("41 38 BE ?? ?? ?? ?? 0F 85 ?? ?? ?? ?? 48 8D 1D"), 2);
+    if (branch.size() != 1) {
+        error = "fleet group ownership check changed";
+        return false;
+    }
+    out.window = title[6];
+    out.ownership = Disp32(branch[0] + 3);
+    return true;
+}
+
 // The fleet's name function (the vtable slot): this += name offset, then BuildString.
 constexpr char kFleetNameThunk[] = "40 53 48 83 EC 20 48 81 C1 ?? ?? ?? ?? 48 8B DA E8";
 

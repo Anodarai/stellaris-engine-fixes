@@ -6,9 +6,10 @@
 // and shipdesignlibrary_runtime.inl; the hook's state is at the end of interface_runtime.inl.
 
 void SortNavigationMilitaryFleets(std::vector<uint32_t>& ids) {
-    if (g_fleetFailed || g_inFleetPass || !g_fleet.fleetGroupVtblSlot ||
+    if (g_fleetMode == fleetsort::Mode::Vanilla || g_fleetFailed || g_inFleetPass || !g_fleet.fleetGroupVtblSlot ||
         *g_fleet.fleetGroupVtblSlot != reinterpret_cast<uintptr_t>(&FleetGroupUpdateHook))
         return;
+    g_fleetPassMode = g_fleetMode;
     auto sorted = ids;
     g_fleetKeys.clear();
     std::stable_sort(sorted.begin(), sorted.end(), FleetLess);

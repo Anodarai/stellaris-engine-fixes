@@ -1,0 +1,117 @@
+# The vanilla event stores the trader but loses the tier when the modifier expires.
+# Use a short-lived observation so cancelled deals cannot leave permanent choices.
+sef_observe_trade = {
+	if = {
+		limit = { has_modifier = enclave_trade_1_$KEY$ }
+		set_timed_country_flag = { flag = sef_trade_$KEY$_1 days = 45 }
+	}
+	else_if = {
+		limit = { has_modifier = enclave_trade_2_$KEY$ }
+		set_timed_country_flag = { flag = sef_trade_$KEY$_2 days = 45 }
+	}
+	else_if = {
+		limit = { has_modifier = enclave_trade_3_$KEY$ }
+		set_timed_country_flag = { flag = sef_trade_$KEY$_3 days = 45 }
+	}
+	else_if = {
+		limit = { has_modifier = enclave_trade_4_$KEY$ }
+		set_timed_country_flag = { flag = sef_trade_$KEY$_4 days = 45 }
+	}
+	else_if = {
+		limit = { has_modifier = enclave_trade_5_$KEY$ }
+		set_timed_country_flag = { flag = sef_trade_$KEY$_5 days = 45 }
+	}
+}
+
+sef_renew_trade = {
+	if = {
+		limit = {
+			is_ai = no
+			is_homicidal = no
+			NOR = {
+				has_modifier = enclave_trade_1_$KEY$
+				has_modifier = enclave_trade_2_$KEY$
+				has_modifier = enclave_trade_3_$KEY$
+				has_modifier = enclave_trade_4_$KEY$
+				has_modifier = enclave_trade_5_$KEY$
+			}
+		}
+		if = {
+			limit = {
+				has_country_flag = sef_trade_$KEY$_1
+				resource_stockpile_compare = { resource = energy value >= 500 }
+				nomad_can_afford_enclave_cost = { COST = 500 }
+			}
+			sef_buy_trade = { KEY = $KEY$ TRADER = $TRADER$ EVENT = $EVENT$ TIER = 1 COST = 500 TRUST = 5 }
+		}
+		else_if = {
+			limit = {
+				has_country_flag = sef_trade_$KEY$_2
+				resource_stockpile_compare = { resource = energy value >= 1000 }
+				nomad_can_afford_enclave_cost = { COST = 1000 }
+			}
+			sef_buy_trade = { KEY = $KEY$ TRADER = $TRADER$ EVENT = $EVENT$ TIER = 2 COST = 1000 TRUST = 10 }
+		}
+		else_if = {
+			limit = {
+				has_country_flag = sef_trade_$KEY$_3
+				resource_stockpile_compare = { resource = energy value >= 1500 }
+				nomad_can_afford_enclave_cost = { COST = 1500 }
+			}
+			sef_buy_trade = { KEY = $KEY$ TRADER = $TRADER$ EVENT = $EVENT$ TIER = 3 COST = 1500 TRUST = 15 }
+		}
+		else_if = {
+			limit = {
+				has_country_flag = sef_trade_$KEY$_4
+				resource_stockpile_compare = { resource = energy value >= 2000 }
+				nomad_can_afford_enclave_cost = { COST = 2000 }
+			}
+			sef_buy_trade = { KEY = $KEY$ TRADER = $TRADER$ EVENT = $EVENT$ TIER = 4 COST = 2000 TRUST = 20 }
+		}
+		else_if = {
+			limit = {
+				has_country_flag = sef_trade_$KEY$_5
+				resource_stockpile_compare = { resource = energy value >= 2500 }
+				nomad_can_afford_enclave_cost = { COST = 2500 }
+			}
+			sef_buy_trade = { KEY = $KEY$ TRADER = $TRADER$ EVENT = $EVENT$ TIER = 5 COST = 2500 TRUST = 25 }
+		}
+		else = { country_event = { id = sef_enclave.$EVENT$ } }
+	}
+	else = { country_event = { id = sef_enclave.$EVENT$ } }
+	remove_country_flag = sef_trade_$KEY$_1
+	remove_country_flag = sef_trade_$KEY$_2
+	remove_country_flag = sef_trade_$KEY$_3
+	remove_country_flag = sef_trade_$KEY$_4
+	remove_country_flag = sef_trade_$KEY$_5
+}
+
+sef_buy_trade = {
+	add_resource = { energy = -$COST$ }
+	sef_renewal_notice = { TARGET = $TRADER$_country COST = $COST$ }
+	add_modifier = { modifier = enclave_trade_$TIER$_$KEY$ days = @traderDealDuration }
+	event_target:$TRADER$_country = { add_trust = { who = root amount = $TRUST$ } }
+	set_timed_relation_flag = {
+		who = event_target:$TRADER$_country
+		flag = $TRADER$_trade
+		days = @traderDealDuration
+	}
+	country_event = { id = leviathans.$EVENT$ days = @traderDealDuration }
+}
+
+sef_renewal_notice = {
+	set_variable = { which = sef_paid value = $COST$ }
+	if = {
+		limit = { check_variable = { which = sef_paid value < 0 } }
+		multiply_variable = { which = sef_paid value = -1 }
+	}
+	create_message = {
+		type = SEF_ENCLAVE_RENEWED
+		localization = SEF_ENCLAVE_RENEWED_DESC
+		days = 30
+		target = event_target:$TARGET$
+		variable = { type = name localization = ENCLAVE scope = event_target:$TARGET$ }
+		variable = { type = variable localization = PRICE varname = sef_paid scope = this }
+	}
+	clear_variable = sef_paid
+}

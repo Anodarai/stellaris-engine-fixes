@@ -1,0 +1,131 @@
+# Events keep the first definition. Only intercept the five scheduled renewals.
+namespace = leviathans
+
+country_event = {
+	id = leviathans.509
+	is_triggered_only = yes
+	hide_window = yes
+	trigger = {
+		exists = event_target:curator_enclave_country
+		NOT = { has_country_flag = attacked_curators }
+	}
+	immediate = {
+		set_variable = { which = curator_insight_cost value = 500 }
+		multiply_variable = { which = curator_insight_cost value = value:edict_size_effect }
+		if = {
+			limit = {
+				is_ai = no
+				is_homicidal = no
+				NOT = { has_civic = civic_fanatic_purifiers }
+				NOT = { has_modifier = curator_insight }
+				resource_stockpile_compare = { resource = energy value >= value:curator_purchase_cost|COST|curator_insight_cost| }
+				nomad_can_afford_enclave_cost = { COST = 100 }
+			}
+			add_resource = { energy = -1 mult = value:curator_purchase_cost|COST|curator_insight_cost| }
+			add_modifier = { modifier = curator_insight days = 3600 }
+			set_country_flag = curator_insight_obtained
+			sef_renewal_notice = { TARGET = curator_enclave_country COST = value:curator_purchase_cost|COST|curator_insight_cost| }
+			event_target:curator_enclave_country = { add_trust = { who = root amount = 20 } }
+			country_event = { id = leviathans.509 days = 3600 }
+		}
+		else = { country_event = { id = sef_enclave.509 } }
+	}
+}
+
+country_event = {
+	id = leviathans.315
+	is_triggered_only = yes
+	hide_window = yes
+	trigger = {
+		exists = event_target:artist_enclave_country
+		NOT = { has_country_flag = enclave_artist_ignores }
+		has_modifier = enclave_artist_patron
+	}
+	immediate = {
+		# Patronage comes due one day early. Retire the old term even on manual renewal.
+		set_country_flag = 10yr_patronage
+		remove_modifier = enclave_artist_patron
+		remove_country_flag = enclave_artist_patron_content_seen
+		if = {
+			limit = { pop_amount < 6000 }
+			set_variable = { which = artisan_patronage_cost value = -1000 }
+		}
+		else_if = {
+			limit = { pop_amount < 12000 }
+			set_variable = { which = artisan_patronage_cost value = -2000 }
+		}
+		else_if = {
+			limit = { pop_amount < 18000 }
+			set_variable = { which = artisan_patronage_cost value = -3000 }
+		}
+		else_if = {
+			limit = { pop_amount < 24000 }
+			set_variable = { which = artisan_patronage_cost value = -4000 }
+		}
+		else = {
+			set_variable = { which = artisan_patronage_cost value = -5000 }
+		}
+		if = {
+			limit = {
+				is_ai = no
+				is_homicidal = no
+				resource_stockpile_compare = { resource = energy value >= -1 mult = artisan_patronage_cost }
+			}
+			add_resource = { energy = 1 mult = artisan_patronage_cost }
+			add_modifier = { modifier = enclave_artist_patron days = 3600 }
+			sef_renewal_notice = { TARGET = artist_enclave_country COST = artisan_patronage_cost }
+			event_target:artist_enclave_country = { add_trust = { who = root amount = 20 } }
+			country_event = { id = leviathans.311 }
+			country_event = { id = leviathans.315 days = 3599 }
+		}
+		else = { country_event = { id = sef_enclave.315 } }
+	}
+}
+
+country_event = {
+	id = leviathans.150
+	is_triggered_only = yes
+	hide_window = yes
+	trigger = {
+		exists = event_target:xuracorp_country
+		NOR = {
+			has_global_flag = xuracorp_destroyed
+			has_country_flag = attacked_xuracorp
+		}
+	}
+	immediate = {
+		sef_renew_trade = { KEY = xur TRADER = xuracorp EVENT = 150 }
+	}
+}
+
+country_event = {
+	id = leviathans.151
+	is_triggered_only = yes
+	hide_window = yes
+	trigger = {
+		exists = event_target:riggan_country
+		NOR = {
+			has_global_flag = riggans_destroyed
+			has_country_flag = attacked_riggans
+		}
+	}
+	immediate = {
+		sef_renew_trade = { KEY = rig TRADER = riggan EVENT = 151 }
+	}
+}
+
+country_event = {
+	id = leviathans.152
+	is_triggered_only = yes
+	hide_window = yes
+	trigger = {
+		exists = event_target:muutagan_country
+		NOR = {
+			has_global_flag = muutagans_destroyed
+			has_country_flag = attacked_muutagans
+		}
+	}
+	immediate = {
+		sef_renew_trade = { KEY = mut TRADER = muutagan EVENT = 152 }
+	}
+}

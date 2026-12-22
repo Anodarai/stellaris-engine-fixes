@@ -1,6 +1,7 @@
 // Part of aifixes_runtime.inl: the fixes to what the AI builds and where its ships go (re/ai.md
-// sections 2.1, 2.5, 2.15-2.18, 2.20). The build plan, items the weekly walk can't order, the survey
-// blacklist, unassigned military fleets, idle colony and construction ships, and the expansion lists.
+// sections 2.1, 2.5, 2.15-2.18, 2.20, 2.27). The build plan, items the weekly walk can't order, the
+// survey blacklist, unassigned military fleets, idle colony and construction ships, the expansion
+// lists and the housing need of colonies with idle pops.
 
 // ---- 2.1 The build plan --------------------------------------------------------------------
 //
@@ -21,6 +22,7 @@ struct PlanItem {
 };
 using PlanWalkFn = void(__fastcall*)(uint8_t* minister);
 using PlanClearFn = void(__fastcall*)(uint8_t* array);
+using PlanCheckFn = bool(__fastcall*)(void* context, PlanItem* item);
 using ResolveColonyFn = uint8_t*(__fastcall*)(uint8_t* buildable);
 using ColonyCheckFn = bool(__fastcall*)(uint8_t* sub);
 using HasQueuedFn = bool(__fastcall*)(uint8_t* colony);
@@ -28,6 +30,43 @@ using HasQueuedFn = bool(__fastcall*)(uint8_t* colony);
 PlanWalkFn g_origPlanWalk = nullptr;
 std::atomic<bool> g_planFailed{false}; // a fault: back to the game's behaviour from the next call
 devstats::Counter g_planWalks{0}, g_planDeferred{0}, g_planOrdered{0}, g_planKept{0};
+bool g_planKeep = false, g_planMulti = false;
+std::atomic<bool> g_planResolveFailed{false};
+devstats::Counter g_planExtra{0}, g_planDuplicates{0};
+
+planorders::Pass& WeeklyOrders() {
+    thread_local planorders::Pass pass;
+    return pass;
+}
+
+uint8_t* CheckedPlanColony(PlanItem* item) {
+    __try {
+        return reinterpret_cast<ResolveColonyFn>(g_ai.resolveColony)(item->buildable);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+// A passed check is followed by moving the item out of the plan and trying to post it.
+// An unaffordable item never takes the colony's turn. Treat a duplicate like a busy colony.
+bool __fastcall PlanCheckHook(void* context, PlanItem* item) {
+    if (!reinterpret_cast<PlanCheckFn>(g_ai.planCheck)(context, item))
+        return false;
+    if (!g_planMulti)
+        return true;
+    auto& pass = WeeklyOrders();
+    if (!g_planResolveFailed) {
+        if (uint8_t* colony = CheckedPlanColony(item)) {
+            if (pass.Admit(colony))
+                return true;
+            g_planDuplicates.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (!g_planResolveFailed.exchange(true))
+            Log(LogLevel::Error, "ai_build_plan_multi", "cannot resolve a checked colony; limiting each walk to one order");
+    }
+    return !pass.Size() && pass.Admit(item);
+}
 
 bool PlanItemBlocked(uint8_t* buildable) {
     if (buildable == *g_ai.nullBuildable)
@@ -123,22 +162,48 @@ bool KeepUnorderedItems(uint8_t* array) {
 }
 
 void __fastcall PlanClearHook(uint8_t* array) {
-    if (!g_planFailed && KeepUnorderedItems(array))
-        return;
-    g_planFailed = true;
+    if (g_planMulti) {
+        auto& pass = WeeklyOrders();
+        if (pass.Size() > 1)
+            g_planExtra.fetch_add(pass.Size() - 1, std::memory_order_relaxed);
+        pass.Clear();
+    }
+    if (g_planKeep) {
+        if (!g_planFailed && KeepUnorderedItems(array))
+            return;
+        g_planFailed = true;
+    }
     reinterpret_cast<PlanClearFn>(g_ai.planClear)(array);
 }
 
-void InstallBuildPlanFix() {
-    // The call first: until the walk is hooked too, it only keeps what the walk didn't order.
+// Both features need the end of the walk. Install the guard before removing the early exit.
+bool RedirectPlanCall(uint8_t* call, void* target) {
     Code jump;
-    jump.JumpTo(reinterpret_cast<void*>(&PlanClearHook));
-    uint8_t* stub = PlaceStub(jump, g_ai.planClearCall);
+    jump.JumpTo(target);
+    uint8_t* stub = PlaceStub(jump, call);
     int32_t rel;
-    if (!stub || !Rel32(g_ai.planClearCall + 5, stub, &rel) || !WriteCode(g_ai.planClearCall + 1, &rel, 4)) {
+    return stub && Rel32(call + 5, stub, &rel) && WriteCode(call + 1, &rel, 4);
+}
+
+void InstallBuildPlanFix(bool keep, bool multi) {
+    if (!RedirectPlanCall(g_ai.planClearCall, reinterpret_cast<void*>(&PlanClearHook))) {
         Log(LogLevel::Error, "ai_build_plan", "no memory near the game's code; off");
         return;
     }
+    if (multi) {
+        // Take the district's fallthrough, including the inline command destructor. Going
+        // directly to planContinue would leak the buildable if posting failed.
+        const uint8_t fallthrough[] = {0x90, 0x90};
+        g_planMulti = RedirectPlanCall(g_ai.planCheckCall, reinterpret_cast<void*>(&PlanCheckHook)) &&
+                      WriteCode(g_ai.planMultiBuildJump, fallthrough, sizeof(fallthrough));
+        if (g_planMulti)
+            Log(LogLevel::Info, "ai_build_plan_multi", "on; at most one planet order per colony per weekly walk");
+        else
+            Log(LogLevel::Error, "ai_build_plan_multi", "could not install the check and continue past orders; off");
+    }
+    g_planKeep = keep;
+    if (!keep)
+        return;
     uint8_t* tramp =
         InstallJumpHook(g_ai.planWalk, locate::kPlanWalkStolenBytes, reinterpret_cast<void*>(&PlanWalkHook));
     if (!tramp) {
@@ -156,15 +221,16 @@ void InstallBuildPlanFix() {
 // The fix points the failed check's jump at the loop's continue, so the walk goes on to the next
 // item. A failed item stays in the plan (build_plan_keep keeps it for the next week).
 
-void InstallPlanSkipFix() {
+bool InstallPlanSkipFix() {
     uint8_t* jump = g_ai.planStopJump;
     int32_t rel;
     if (jump[0] != 0x0F || jump[1] != 0x84 || !Rel32(jump + 6, g_ai.planContinue, &rel) ||
         !WriteCode(jump + 2, &rel, 4)) {
         Log(LogLevel::Error, "ai_build_plan_skip", "failed to patch; off");
-        return;
+        return false;
     }
     Log(LogLevel::Info, "ai_build_plan_skip", "on; the weekly walk passes over items it can't order");
+    return true;
 }
 
 // ---- 2.15 The survey blacklist ---------------------------------------------------------------
@@ -464,4 +530,187 @@ void InstallExpansionFix() {
         return;
     }
     Log(LogLevel::Info, "ai_expansion_lists", "on; rebuilt every month");
+}
+
+// ---- 2.27 Housing for idle pops ------------------------------------------------------------------
+//
+// Every planet build estimate weighs the housing it adds by the colony's housing need,
+// CalcMiscNeedsExceptNavalCap's usage * AI_PLANET_HOUSING_TARGET_BUFFER_FACTOR - free housing.
+// The need counts idle pops like working ones, so on a colony with thousands of civilians a city
+// district (1000 housing) outweighed anything that gives jobs, and its housing grew more idle pops.
+// The hook takes the workforce in jobs the AI counts as available (HasAvailablePopsForAI's jobs:
+// civilians, maintenance drones, the unemployment jobs) off the need (aihousingneed.h). Build
+// estimates run on the AI's worker threads too: no state but atomics.
+
+using NeedsFn = uint8_t*(__fastcall*)(uint8_t* out, uint8_t* colony);
+NeedsFn g_origNeeds = nullptr;
+aihousingneed::Locations g_housingNeed;
+std::atomic<bool> g_housingNeedFailed{false};
+devstats::Counter g_housingNeedCalls{0}, g_housingNeedCut{0};
+
+// The colony's workforce in jobs the AI counts as available; false on a fault.
+bool IdleWorkforce(uint8_t* colony, int64_t* idle) {
+    const auto& f = g_housingNeed;
+    __try {
+        uint8_t* db = *f.jobDatabase;
+        if (!db) {
+            *idle = 0;
+            return true;
+        }
+        const auto* ids = *reinterpret_cast<uint32_t* const*>(colony + f.jobsData);
+        const int count = *reinterpret_cast<const int32_t*>(colony + f.jobsSize);
+        const uint32_t slots = *reinterpret_cast<uint32_t*>(db + 0x20);
+        uint8_t* lookup = *reinterpret_cast<uint8_t**>(db + 0x18);
+        int64_t sum = 0;
+        for (int i = 0; i < count; ++i) {
+            const uint32_t id = ids[i];
+            const uint32_t slot = id & 0xFFFFFF;
+            if (slot >= slots)
+                continue;
+            uint8_t* job = *reinterpret_cast<uint8_t**>(lookup + 8 + size_t(slot) * 16);
+            if (!job || *reinterpret_cast<uint32_t*>(job + 0x10) != id)
+                continue;
+            const int64_t workforce = *reinterpret_cast<int64_t*>(job + f.workforce);
+            uint8_t* type = *reinterpret_cast<uint8_t**>(job + f.jobType);
+            if (workforce > 0 && type && type[f.availableForAi])
+                sum += workforce;
+        }
+        *idle = sum;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+uint8_t* __fastcall NeedsHook(uint8_t* out, uint8_t* colony) {
+    uint8_t* result = g_origNeeds(out, colony);
+    if (g_housingNeedFailed.load(std::memory_order_relaxed) || !colony)
+        return result;
+    int64_t idle = 0;
+    if (!IdleWorkforce(colony, &idle)) {
+        if (!g_housingNeedFailed.exchange(true))
+            Log(LogLevel::Error, "ai_housing_need", "fault reading a colony's jobs; off from the next call");
+        return result;
+    }
+    auto* need = reinterpret_cast<int64_t*>(out + aihousingneed::kNeededHousingOffset);
+    const int64_t cut = aihousingneed::NeedWithoutIdle(*need, idle);
+    g_housingNeedCalls++;
+    if (cut != *need)
+        g_housingNeedCut++;
+    *need = cut;
+    return result;
+}
+
+void InstallHousingNeedFix(const locate::Image& img) {
+    std::string error;
+    if (!aihousingneed::Locate(img, g_housingNeed, error)) {
+        Log(LogLevel::Error, "ai_housing_need", "%s; off", error.c_str());
+        return;
+    }
+    uint8_t* tramp = InstallJumpHook(g_housingNeed.needs, aihousingneed::kNeedsStolenBytes,
+                                     reinterpret_cast<void*>(&NeedsHook));
+    if (!tramp) {
+        Log(LogLevel::Error, "ai_housing_need", "failed to hook CalcMiscNeedsExceptNavalCap; off");
+        return;
+    }
+    g_origNeeds = reinterpret_cast<NeedsFn>(tramp);
+    Log(LogLevel::Info, "ai_housing_need", "on; a colony's idle pops no longer count toward its housing need (+%llX)",
+        Rva(g_housingNeed.needs));
+}
+
+// ---- Planet automation for AI empires ------------------------------------------------------------
+//
+// CCountry::HandlePlanetAutomation (monthly, main thread, once per country) runs the player's planet
+// automation on the colonies whose flag is on, but returns at once for a country without human
+// players. The gate's jz is NOPed and this hook keeps that early return for every country except
+// AI empires of type "default", whose colonies get the flag before the original runs
+// (aiplanetautomation.h). The flag is saved with the colony; nothing else changes the save.
+
+using CountryFn = void(__fastcall*)(uint8_t* country);
+CountryFn g_origPlanetAutomation = nullptr;
+aiplanetautomation::Locations g_planetAutomation;
+size_t g_planetAutomationCountryType = 0;
+bool g_planetAutomationFailed = false;
+devstats::MainCounter g_planetAutomationCountries{0}, g_planetAutomationEnabled{0};
+
+// Whether the country is an AI empire of type "default"; its colonies' flags set. False on a fault.
+bool EnablePlanetAutomation(uint8_t* country, bool* eligible) {
+    const auto& f = g_planetAutomation;
+    __try {
+        *eligible = false;
+        const uint8_t* type = *reinterpret_cast<uint8_t* const*>(country + g_planetAutomationCountryType);
+        if (!type)
+            return true;
+        const auto* key = reinterpret_cast<const game::String*>(type + aiplanetautomation::kTypeKey);
+        if (key->size != 7 || memcmp(key->data(), "default", 7) != 0)
+            return true;
+        *eligible = true;
+        uint8_t* db = *f.colonyDatabase;
+        if (!db)
+            return true;
+        const auto* ids = *reinterpret_cast<uint32_t* const*>(country + f.coloniesData);
+        const int count = *reinterpret_cast<const int32_t*>(country + f.coloniesSize);
+        const uint32_t slots = *reinterpret_cast<uint32_t*>(db + 0x20);
+        uint8_t* lookup = *reinterpret_cast<uint8_t**>(db + 0x18);
+        for (int i = 0; i < count; ++i) {
+            const uint32_t id = ids[i];
+            const uint32_t slot = id & 0xFFFFFF;
+            if (slot >= slots)
+                continue;
+            uint8_t* colony = *reinterpret_cast<uint8_t**>(lookup + 8 + size_t(slot) * 16);
+            if (!colony || *reinterpret_cast<uint32_t*>(colony + 0x10) != id)
+                continue;
+            if (!colony[f.enabled]) {
+                colony[f.enabled] = 1;
+                g_planetAutomationEnabled++;
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void __fastcall PlanetAutomationHook(uint8_t* country) {
+    if (*reinterpret_cast<const int32_t*>(country + g_planetAutomation.humans) == 0) {
+        // The game's gate: no human players, no automation; AI empires excepted.
+        if (g_planetAutomationFailed)
+            return;
+        bool eligible = false;
+        if (!EnablePlanetAutomation(country, &eligible)) {
+            g_planetAutomationFailed = true;
+            Log(LogLevel::Error, "ai_planet_automation", "fault reading a country's colonies; off from the next call");
+            return;
+        }
+        if (!eligible)
+            return;
+        g_planetAutomationCountries++;
+    }
+    g_origPlanetAutomation(country);
+}
+
+void InstallPlanetAutomationFix(const locate::Image& img) {
+    std::string error;
+    if (!aiplanetautomation::Locate(img, g_planetAutomation, error) ||
+        !fleetautomation::LocateCountryType(img, g_planetAutomationCountryType, error)) {
+        Log(LogLevel::Error, "ai_planet_automation", "%s; off", error.c_str());
+        return;
+    }
+    uint8_t* tramp = InstallJumpHook(g_planetAutomation.function, g_planetAutomation.stolen,
+                                     reinterpret_cast<void*>(&PlanetAutomationHook));
+    if (!tramp) {
+        Log(LogLevel::Error, "ai_planet_automation", "failed to hook CCountry::HandlePlanetAutomation; off");
+        return;
+    }
+    g_origPlanetAutomation = reinterpret_cast<CountryFn>(tramp);
+    // The hook returns early wherever the gate did, so the gate itself can go.
+    static const uint8_t kNops[aiplanetautomation::kGateJzSize] = {0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00};
+    if (!WriteCode(g_planetAutomation.gateJz, kNops, sizeof(kNops))) {
+        Log(LogLevel::Error, "ai_planet_automation", "failed to open the human-player gate; off");
+        g_planetAutomationFailed = true; // the hook alone then changes nothing
+        return;
+    }
+    Log(LogLevel::Info, "ai_planet_automation",
+        "on; AI empires run the game's planet automation on their colonies (+%llX, colony flag +%X)",
+        Rva(g_planetAutomation.function), g_planetAutomation.enabled);
 }

@@ -11,6 +11,7 @@
 // (untested there).
 //
 //   build_plan_keep        2.1  the monthly build plan lasts the month instead of one week
+//   build_plan_multi_build 2.1  one building or zone per colony per week, not one per empire
 //   opportunist_wars       2.3  "opportunist" counts the target's wars, not our own
 //   war_distance_slope     2.2  the war score's distance malus per jump above the malus distance
 //   truce_war_divisor=N    2.4  a truce divides war appetite by N, not by AI_AGGRESSIVENESS_BOXED_IN_MULT
@@ -28,6 +29,9 @@
 //   ai_design_random_sections  2.22  an AI design's sections are picked at random, not with a fixed seed
 //   leave_war_enemy_claims  2.24  the leave-war desire counts the enemy's claims on us, not ours on the enemy
 //   rival_priority_to_neutral  2.25  a lost Make rival priority becomes Neutrality, not Make friend
+//   housing_need_minus_idle  2.27  a colony's idle pops don't count toward its housing need
+//   planet_automation      2.29  AI empires run the game's planet automation on their colonies
+//   economic_governor      re/ai_governor_design.md  ROI tech picker, stockpile upkeep budget, designation, job micro, building priority
 
 locate::AiFixLocations g_ai;
 bool g_aiDefinesWanted = false; // log the defines the war distance and truce fixes use, once loaded
@@ -41,6 +45,7 @@ int AiIni(HMODULE self, const char* key) {
 #include "aifixes_planning.inl"
 #include "aifixes_war.inl"
 #include "aifixes_schedule.inl"
+#include "aigovernor_runtime.inl"
 
 #ifdef SEF_DEV_STATS
 void LogAiFixStats() {
@@ -58,6 +63,9 @@ void LogAiFixStats() {
         Log(LogLevel::Stats, "ai_build_plan", "walks=%llu blocked_deferred=%llu ordered=%llu kept=%llu faulted=%d",
             g_planWalks.load(), g_planDeferred.load(), g_planOrdered.load(), g_planKept.load(), g_planFailed.load());
     }
+    if (g_planMulti)
+        Log(LogLevel::Stats, "ai_build_plan_multi", "checks_passed_after_first=%llu duplicates_blocked=%llu",
+            g_planExtra.load(), g_planDuplicates.load());
     if (uint64_t seen = g_colonizerSeen.load()) {
         Log(LogLevel::Stats, "ai_colony_ships", "idle_seen=%llu long_idle_skipped=%llu", seen,
             g_colonizerPassed.load());
@@ -65,6 +73,27 @@ void LogAiFixStats() {
     if (uint64_t calls = g_stationCalls.load()) {
         Log(LogLevel::Stats, "ai_construction_ships", "searches=%llu widened=%llu widened_found_work=%llu", calls,
             g_stationWidened.load(), g_stationWidenedFound.load());
+    }
+    if (uint64_t calls = g_housingNeedCalls.load()) {
+        Log(LogLevel::Stats, "ai_housing_need", "estimates=%llu need_cut=%llu faulted=%d", calls,
+            g_housingNeedCut.load(), g_housingNeedFailed.load());
+    }
+    if (uint64_t countries = g_planetAutomationCountries) {
+        Log(LogLevel::Stats, "ai_planet_automation", "country_passes=%llu colonies_enabled=%llu", countries,
+            static_cast<unsigned long long>(g_planetAutomationEnabled));
+    }
+    if (uint64_t picks = g_govTechPicks.load(); picks || g_govUpkeepBoosts.load() || g_govDesigAdjusts.load() ||
+                                                g_govJobMicroCloses.load() || g_govBuildPlanAdjusts.load() ||
+                                                g_govTradPicks.load() || g_govPerkPicks.load() ||
+                                                g_govUpgradeAdjusts.load() || g_govDistrictAdjusts.load()) {
+        Log(LogLevel::Stats, "ai_governor",
+            "tech=%llu upkeep=%llu desig=%llu job=%llu build=%llu trad=%llu perk=%llu upg=%llu dist=%llu "
+            "faults=%d/%d/%d/%d/%d/%d/%d/%d/%d",
+            picks, g_govUpkeepBoosts.load(), g_govDesigAdjusts.load(), g_govJobMicroCloses.load(),
+            g_govBuildPlanAdjusts.load(), g_govTradPicks.load(), g_govPerkPicks.load(), g_govUpgradeAdjusts.load(),
+            g_govDistrictAdjusts.load(), g_govTechFailed.load(), g_govUpkeepFailed.load(), g_govDesigFailed.load(),
+            g_govJobMicroFailed.load(), g_govBuildPlanFailed.load(), g_govTradFailed.load(), g_govPerkFailed.load(),
+            g_govUpgradePlanFailed.load(), g_govDistrictPlanFailed.load());
     }
     if (uint64_t calls = g_opportunistCalls.load()) {
         Log(LogLevel::Stats, "ai_opportunist", "checks=%llu enemies_counted=%llu faulted=%d", calls,
@@ -79,6 +108,7 @@ void LogAiFixStats() {
 
 void InstallAiFixes(HMODULE self, const locate::Image& img) {
     bool plan = AiIni(self, "build_plan_keep") != 0;
+    bool planMultiBuild = AiIni(self, "build_plan_multi_build") != 0;
     bool opportunist = AiIni(self, "opportunist_wars") != 0;
     bool distance = AiIni(self, "war_distance_slope") != 0;
     bool warGuard = AiIni(self, "war_plan_check") != 0;
@@ -96,9 +126,14 @@ void InstallAiFixes(HMODULE self, const locate::Image& img) {
     bool sections = AiIni(self, "ai_design_random_sections") != 0;
     bool leaveClaims = AiIni(self, "leave_war_enemy_claims") != 0;
     bool rivalLost = AiIni(self, "rival_priority_to_neutral") != 0;
-    if (!plan && !opportunist && !distance && !warGuard && !bossThreat && truce <= 0 && !expansion && !schedule &&
-        !random && !skip && colonizer <= 0 && constructor <= 0 && !blacklist && !fleetWalk && !queued &&
-        !sections && !leaveClaims && !rivalLost) {
+    bool housing = AiIni(self, "housing_need_minus_idle") != 0;
+    bool automation = AiIni(self, "planet_automation") != 0;
+    bool governor = AiIni(self, "economic_governor") != 0;
+    bool governorPlanReady = false;
+    if (!plan && !planMultiBuild && !opportunist && !distance && !warGuard && !bossThreat && truce <= 0 &&
+        !expansion && !schedule && !random && !skip && colonizer <= 0 && constructor <= 0 && !blacklist &&
+        !fleetWalk && !queued && !sections && !leaveClaims && !rivalLost && !housing && !automation && !governor &&
+        !shipreuse::hull.Active()) {
         Log(LogLevel::Info, "ai_fixes", "all off ([ai_fixes] in stellaris-engine-fixes.ini)");
         return;
     }
@@ -109,10 +144,16 @@ void InstallAiFixes(HMODULE self, const locate::Image& img) {
         Log(LogLevel::Error, "ai_fixes", "AI %s: %s; off", what, error.c_str());
         return false;
     };
-    if (plan && find("build plan", locate::LocateBuildPlan))
-        InstallBuildPlanFix();
-    if (skip && find("build plan skip", locate::LocatePlanSkip))
-        InstallPlanSkipFix();
+    if ((plan || planMultiBuild || skip || governor) && find("build plan", locate::LocateBuildPlan)) {
+        // Resolve the original item-check call before either setting changes the walk.
+        bool checks = (skip || planMultiBuild || governor) && find("build plan check", locate::LocatePlanSkip);
+        bool multi = (planMultiBuild || governor) && checks && find("build plan multi-build", locate::LocatePlanMultiBuild);
+        // Independently requested settings survive a failed governor installation.
+        if (plan || (planMultiBuild && multi))
+            InstallBuildPlanFix(plan, planMultiBuild && multi);
+        bool skipOk = !skip || (checks && InstallPlanSkipFix());
+        governorPlanReady = multi && skipOk && (!planMultiBuild || g_planMulti) && (!plan || g_planKeep);
+    }
     if (colonizer > 0 && find("colony ships", locate::LocateColonizerIdle))
         InstallColonizerFix(colonizer);
     if (constructor > 0 && find("construction ships", locate::LocateStationRange))
@@ -135,14 +176,26 @@ void InstallAiFixes(HMODULE self, const locate::Image& img) {
         InstallLeaveWarClaimsFix();
     if (rivalLost && find("rival priority", locate::LocateRivalPriority))
         InstallRivalPriorityFix();
+    if (housing)
+        InstallHousingNeedFix(img);
+    if (automation)
+        InstallPlanetAutomationFix(img);
+    if (governor && governorPlanReady)
+        InstallEconomicGovernor(img, !planMultiBuild, !skip);
+    else if (governor)
+        Log(LogLevel::Error, "ai_governor", "build plan prerequisites unavailable; off");
     if (expansion && find("expansion lists", locate::LocateExpansionRefresh))
         InstallExpansionFix();
     if (queued && find("queued ships", locate::LocateQueuedShips))
         InstallQueuedShipsFix();
     if (sections && find("design sections", locate::LocateDesignSections))
         InstallDesignSectionsFix();
-    if ((schedule || random) && find("schedule", locate::LocateAiSchedule))
+    if ((schedule || random || shipreuse::hull.Active()) && find("schedule", locate::LocateAiSchedule))
         InstallAiSchedule(schedule, random);
+    if (shipreuse::hull.Active() && !g_origAiUpdate) {
+        shipreuse::hull.enabled = false;
+        Log(LogLevel::Error, "ai_fleet_hull_cache", "AI update hook unavailable; off");
+    }
     if (random && find("random", locate::LocateSavedRandom))
         InstallSavedRandom();
 }

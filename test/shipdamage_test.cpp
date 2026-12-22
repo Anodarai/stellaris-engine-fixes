@@ -291,6 +291,19 @@ int main(int argc, char** argv) {
     }
     std::fill(values.begin(), values.end(), 0);
     std::fill(types.begin(), types.end(), uint8_t(0));
+    shipreuse::neutral.enabled = false;
+    calls.clear();
+    Check(shipdamage::Adjustments(l, design.data(), mods.data(), true).Zero(), "reference neutral adjustments");
+    const auto neutralCalls = calls;
+    shipreuse::neutral.enabled = true;
+    calls.clear();
+    Check(shipdamage::Adjustments(l, design.data(), mods.data(), true).Zero() && calls == neutralCalls,
+          "neutral shortcut preserves both eligibility passes");
+    static int verified = 0;
+    shipreuse::neutral.verify = [](bool match) { verified += match ? 1 : -100; };
+    Check(shipdamage::Adjustments(l, design.data(), mods.data(), true).Zero() && verified == 2,
+          "verify both distinct zero adjustments after deduplication");
+    shipreuse::neutral.verify = nullptr;
     auto set = [&](int id, int64_t v) {
         for (size_t i = 0; i < ids.size(); ++i)
             if (ids[i] == id)

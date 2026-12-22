@@ -1,10 +1,14 @@
 #pragma once
 #include "../numericbig.h"
+#include "shipreuse.h"
+#include "../../performance/shipmodifier.h"
 #include "../../core/locate.h"
 #include "shipstats_patterns.h"
 #include "stathelpers_patterns.h"
 namespace shipstats {
 using numeric::Integer;
+inline numeric::FastPath numericModifiers;
+inline bool useAvx2 = false;
 using SizeFn = uint8_t*(__fastcall*)(uint8_t*);
 using SpecialFn = int(__fastcall*)(uint8_t*, int);
 using TerritoryFn = uint32_t(__fastcall*)(uint8_t*);
@@ -33,7 +37,7 @@ constexpr StatLayout kLegacyStats{{0x1e, 0x2e, 0x24}, {0x1ca, 0x1c8, 0x1c6}, {0x
                                   0xc8, 0x670};
 constexpr StatLayout kBorealisStats{{0x20, 0x30, 0x26}, {0x1d6, 0x1d4, 0x1d2}, {0x1f9, 0x20d, 0x20b}, 0x1fb,
                                     0x100, 0x6a8};
-inline Integer Modifier(const Locations& l, uint8_t* modifiers, int id) {
+inline Integer ScalarModifier(const Locations& l, uint8_t* modifiers, int id) {
     int count = Read<int>(modifiers, 0x1c);
     if (count < 0)
         throw std::runtime_error("invalid modifier count");
@@ -48,10 +52,52 @@ inline Integer Modifier(const Locations& l, uint8_t* modifiers, int id) {
         }
     return Integer();
 }
+// The numeric fixes need an exact sum even when it exceeds int64 and cancels
+// against another term later. Share the search with fast_ship_modifiers only.
+template <bool Pair>
+inline Integer Lookup(const Locations& l, uint8_t* modifiers, int id, uint8_t* size) {
+    const bool fast = numericModifiers.Active();
+    const bool check = fast && numericModifiers.verify;
+    Integer reference;
+    if (!fast || check)
+        reference = ScalarModifier(l, modifiers, id);
+    // This is a read-only type mapping. Call it once, also in verification mode.
+    const int specific = Pair ? l.special(size, id) : id;
+    if constexpr (Pair) {
+        if (!fast || check)
+            reference += ScalarModifier(l, modifiers, specific);
+    }
+    if (!fast)
+        return reference;
+
+    const int count = Read<int>(modifiers, 0x1c);
+    if (count < 0)
+        throw std::runtime_error("invalid modifier count");
+    const auto* ids = Read<const int32_t*>(modifiers, 0x10);
+    const auto found = useAvx2 ? shipmod::FindAvx2<Pair>(ids, count, id, specific)
+                               : shipmod::FindSse2<Pair>(ids, count, id, specific);
+    auto value = [&](int type, int index) {
+        const auto* values = Read<const uint8_t*>(modifiers, 0x38);
+        const int64_t raw = Read<int64_t>(values, size_t(index) * 16);
+        const bool clamp = (Read<uint32_t>(*l.modifierTypes, size_t(type) * 0xb0 + 0xa8) & 32) != 0;
+        return Integer(shipmod::Clamped(raw, clamp));
+    };
+    Integer result = found.first < 0 ? Integer() : value(id, found.first);
+    if constexpr (Pair) {
+        if (found.second >= 0)
+            result += value(specific, found.second);
+    }
+    if (check) {
+        numericModifiers.Compared(result == reference);
+        return reference;
+    }
+    return result;
+}
+inline Integer Modifier(const Locations& l, uint8_t* modifiers, int id) {
+    return Lookup<false>(l, modifiers, id, nullptr);
+}
 inline Integer Combined(const Locations& l, uint8_t* size, uint8_t* modifiers, int id) {
-    auto global = Modifier(l, modifiers, id);
-    int specific = l.special(size, id);
-    return global + Modifier(l, modifiers, specific);
+    return Lookup<true>(l, modifiers, id, size);
 }
 inline bool IsFleet(uint8_t* fleet) {
     using Fn = bool(__fastcall*)(uint8_t*);
@@ -100,7 +146,7 @@ inline Integer Maximum(const Locations& l, int kind, uint8_t* design, uint8_t* m
     multiplier += Integer(100000);
     if (multiplier.Negative())
         multiplier = Integer();
-    return amount * multiplier / Integer(100000);
+    return shipreuse::Scale(amount, multiplier);
 }
 inline uint8_t* Relative(uint8_t* p, size_t offset) {
     return locate::RelTarget(p + offset, p + offset + 4);

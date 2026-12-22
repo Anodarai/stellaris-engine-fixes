@@ -72,6 +72,12 @@ inline void AddFleetAutomation(bool science, bool military, bool army, int power
         out.push_back({"fleet_automation", "lists_hash", std::to_string(listsHash)});
 }
 
+// [empire_quotas] as installed: new galaxies' random empires follow its rules, text that enters as a hash.
+inline void AddEmpireQuotas(bool on, long rulesHash, std::vector<Setting>& out) {
+    if (on)
+        out.push_back({"empire_quotas", "rules_hash", std::to_string(rulesHash)});
+}
+
 // [gameplay] multiplicative_modifiers as installed: its key list is text, which the section's rule
 // (values other than 0) would skip, so it enters as a hash.
 inline void AddModifierCurve(bool on, long keysHash, std::vector<Setting>& out) {

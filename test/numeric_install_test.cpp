@@ -1,9 +1,72 @@
-// Exercise the numeric installers and file-lookup import hooks against a private
+// Exercise the numeric, simulation and file-lookup installers against a private
 // copy of the mapped game image. No game code runs.
 #define SEF_PROXY_WINMM
 #include "../src/dllmain.cpp"
+#include "combatwork_callbacks.inl"
 
 namespace {
+shipreuse::HullTable* outerPlanning;
+uint8_t* planningFleet;
+int maximumCalls;
+uint8_t* __fastcall MockDesign(uint8_t* object) { return object; }
+int64_t* __fastcall MockMaximum(int64_t* out, uint8_t*, uint8_t*, uint8_t*, void*) {
+    ++maximumCalls;
+    *out = 200000;
+    return out;
+}
+
+uint64_t __fastcall SimulatePlanning(uint8_t* nested) {
+    if (!shipreuse::planning)
+        return 0;
+    int64_t current, maximum;
+    FleetHull(planningFleet, &current);
+    FleetMaxHull(planningFleet, &maximum);
+    if (current != numeric::DecimalToBinary(100000) || maximum != numeric::DecimalToBinary(200000))
+        return 0;
+    if (nested)
+        return shipreuse::planning != outerPlanning ? 17 : 0;
+    outerPlanning = shipreuse::planning;
+    const auto value = AiUpdateHook(reinterpret_cast<uint8_t*>(1));
+    FleetHull(planningFleet, &current);
+    return shipreuse::planning == outerPlanning ? value : 0;
+}
+
+bool TestPlanningScope() {
+    if (!g_originalHull[0] || !g_originalHull[1])
+        return false;
+    // Resolve one ID to a synthetic null instance using the located layout.
+    auto saved = g_fleetStats;
+    auto& l = g_fleetStats;
+    uint8_t fleet[0x10000]{}, ship[0x4000]{}, *nullShip = ship, *nullFleet = fleet, *db = nullptr;
+    uint32_t id = 1, *ids = &id;
+    int64_t hull = 100000;
+    void* vtable[64]{};
+    auto vt = vtable;
+    vtable[l.designSlot / 8] = reinterpret_cast<void*>(&MockDesign);
+    memcpy(ship + l.designObject, &vt, sizeof vt);
+    memcpy(ship + l.hull, &hull, sizeof hull);
+    memcpy(fleet + l.fleet.ships, &ids, sizeof ids);
+    memcpy(fleet + l.fleet.count, &id, sizeof id);
+    memcpy(fleet + l.fleetId, &id, sizeof id);
+    l.fleet.shipDb = l.fleetDb = &db;
+    l.fleet.nullShip = &nullShip;
+    l.nullFleet = &nullFleet;
+    l.maximum = MockMaximum;
+    planningFleet = fleet;
+    auto original = g_origAiUpdate;
+    g_origAiUpdate = SimulatePlanning;
+    auto value = AiUpdateHook(nullptr);
+    g_origAiUpdate = original;
+    outerPlanning = nullptr;
+    int64_t outside;
+    FleetHull(fleet, &outside);
+    FleetMaxHull(fleet, &outside);
+    g_fleetStats = saved;
+    planningFleet = nullptr;
+    // Two misses inside planning, three hits (recomputed in verify), two uncached calls after return.
+    return value == 17 && !shipreuse::planning && maximumCalls == (shipreuse::hull.verify ? 7 : 4);
+}
+
 int sidebarLayouts;
 uint8_t* sidebarGridField;
 void __fastcall RecordSidebarLayout(uint8_t*) {
@@ -119,6 +182,36 @@ bool TestLedgerFallback() {
 }
 }
 
+// Fail the second half of a picker pair after its weight hook is live.
+bool TestGovernorInstall(const locate::Image& image) {
+    std::string error;
+    if (!locate::LocateBuildPlan(image, g_ai, error) || !locate::LocatePlanSkip(image, g_ai, error) ||
+        !locate::LocatePlanMultiBuild(image, g_ai, error))
+        return false;
+    auto failPicker = [](hooks::Kind kind, uint8_t* target, size_t size, const uint8_t* expected, void* head,
+                         void* original, void** aux, void* ctx) -> void* {
+        if (target == g_gov.perkPickCall)
+            return nullptr;
+        return HookInstallTarget(kind, target, size, expected, head, original, aux, ctx);
+    };
+    g_hooks.SetBackend({failPicker, &HookSetHead, &HookRemoveTarget, nullptr, nullptr});
+    g_hooks.BeginBatch();
+    InstallEconomicGovernor(image, true, true);
+    bool failed = !g_hooks.CommitBatch();
+    g_hooks.SetBackend({&HookInstallTarget, &HookSetHead, &HookRemoveTarget, &HookBackendLog, nullptr});
+    if (!failed || g_planMulti || locate::PatchedBy(g_ai.planMultiBuildJump, 2) ||
+        locate::PatchedBy(g_ai.planStopJump, 6))
+        return false;
+    for (auto call : {g_gov.techWeightCall, g_gov.perkWeightCall, g_gov.perkPickCall, g_gov.planetaryAscensionCall,
+                      g_ai.planClearCall, g_ai.planCheckCall})
+        if (!call || g_hooks.ChainLength(call) || locate::PatchedBy(call, 5))
+            return false;
+    g_hooks.BeginBatch();
+    InstallEconomicGovernor(image, true, true);
+    return g_hooks.CommitBatch() && g_planMulti && locate::PatchedBy(g_ai.planStopJump, 6) &&
+           g_hooks.ChainLength(g_gov.perkWeightCall) == 1 && g_hooks.ChainLength(g_gov.perkPickCall) == 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc != 2)
         return 2;
@@ -136,7 +229,8 @@ int wmain(int argc, wchar_t** argv) {
         "resource_amount_rounding",     "fixed_point_conversion",      "fleet_power_arithmetic",
         "resource_multiplication",      "stockpile_arithmetic",        "military_power_display",
         "diplomatic_weight_arithmetic", "fleet_stat_arithmetic",       "income_forecast_arithmetic",
-        "income_target_arithmetic",     "income_production_arithmetic", "script_math_remainder"};
+        "income_target_arithmetic",     "income_production_arithmetic", "script_math_remainder",
+        "remove_all_districts_guard", "ship_regen_overflow"};
     auto ini = IniPath(self);
     for (auto option : options)
         if (!WritePrivateProfileStringA("numeric_fixes", option, "1", ini.c_str()))
@@ -144,6 +238,18 @@ int wmain(int argc, wchar_t** argv) {
     if (!WritePrivateProfileStringA("speed", "fast_file_lookups", "1", ini.c_str()) ||
         !WritePrivateProfileStringA("speed", "batch_sidebar_layout", "1", ini.c_str()))
         return 2;
+    // Both branches get exercised in the Steam/GOG matrix. Each runs in a fresh test process.
+    const bool verify = wcsstr(argv[1], L"_gog.exe") != nullptr;
+    for (auto key : {"fast_modifier_merge", "fast_trigger_dispatch", "fast_combat_targets",
+                     "combat_controller_cache", "fast_bypass_lookup", "fast_integer_division",
+                     "fast_numeric_ship_modifiers", "component_damage_cache", "ship_power_cache",
+                     "ai_fleet_hull_cache", "fast_neutral_arithmetic"}) {
+        // Remove the hull key to exercise the runtime default for existing INIs.
+        const char* value = !strcmp(key, "ai_fleet_hull_cache") ? nullptr : "1";
+        if (!WritePrivateProfileStringA("speed", key, value, ini.c_str()) ||
+            !WritePrivateProfileStringA("speed", (std::string(key) + "_verify").c_str(), verify ? "1" : "0", ini.c_str()))
+            return 2;
+    }
     ReloadIni(self);
     auto mod = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!mod)
@@ -170,6 +276,16 @@ int wmain(int argc, wchar_t** argv) {
     bool expectRounding = rounding && resourceoverflow::Prepare(rounding, rounded);
     InitializeCriticalSection(&g_logLock);
     g_log = stdout;
+    numericspeed::Install(self);
+    InstallModifierMerge(self, image);
+    InstallTriggerDispatch(self, image);
+    std::string tickError;
+    if (!locate::LocateTicks(image, g_bench, tickError))
+        return 2;
+    g_hooks.BeginBatch();
+    InstallAiFixes(self, image); // hull cache alone, without changing AI scheduling or random streams
+    combatwork_runtime::Install(self, image);
+    const bool combatInstalled = g_hooks.CommitBatch();
     InstallIncomeProduction(self, image);
     InstallIncomeArithmetic(self, image);
     InstallIncomeTarget(self, image);
@@ -193,6 +309,7 @@ int wmain(int argc, wchar_t** argv) {
     InstallComponentDamage(self, image);
     InstallForecastArithmetic(self, image);
     InstallScriptMath(self, image);
+    InstallDistrictGuard(self, image);
     InstallFileLookups(self);
     int failures = 0;
     auto check = [&](bool valid, const char* name) {
@@ -201,7 +318,36 @@ int wmain(int argc, wchar_t** argv) {
             printf("FAIL installed %s\n", name);
         }
     };
+    check(numeric::integerDivision.Active() && (numeric::integerDivision.verify != nullptr) == verify,
+          "fast_integer_division configuration");
+    check(shipstats::numericModifiers.Active() && (shipstats::numericModifiers.verify != nullptr) == verify &&
+              shipstats::useAvx2 == (IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != 0),
+          "fast_numeric_ship_modifiers configuration");
+    for (auto& setting : numericspeed::reuse)
+        check(setting.path.Active() && (setting.path.verify != nullptr) == verify, setting.key);
+    check(g_origAiUpdate && !g_aiSchedule && !g_aiRandomCheck, "AI update hook for hull reuse alone");
+    check(TestPlanningScope(), "nested planning scope and cleanup");
+    check(g_mergeNative && g_mergeVerify == verify &&
+              reinterpret_cast<uint8_t*>(g_mergeNative) == g_merge.layout.addEntry &&
+              locate::RelTarget(g_merge.call + 1, g_merge.call + 5) != g_merge.layout.addEntry,
+          "unscaled modifier merge redirect");
+    auto* trigger = verify ? g_dispatch.evaluate : g_dispatch.andFn;
+    check(g_triggerNative && g_dispatchVerify == verify && trigger[0] == 0xff && trigger[1] == 0x25 &&
+              At<uintptr_t>(trigger, 6) == reinterpret_cast<uintptr_t>(verify ? &TriggerVerifyHook : &TriggerAndHook),
+          "trigger dispatch jump");
     check(g_ledgerOriginalAdd && g_ledgerOriginalRemove && g_ledgerOriginalConvert, "single stockpile hooks");
+    {
+        using namespace combatwork_runtime;
+        check(combatInstalled && nativeParallel && targetStats.verify == verify &&
+                  combatwork::Callee(targets.parallelCall) != reinterpret_cast<uint8_t*>(nativeParallel),
+              "combat targeting loop");
+        check(nativeBuild && nativeSettings && controllerStats.verify == verify &&
+                  combatwork::Callee(controllers.buildCall) != reinterpret_cast<uint8_t*>(nativeBuild) &&
+                  combatwork::Callee(controllers.settingsCall) != reinterpret_cast<uint8_t*>(nativeSettings),
+              "target controller scope and settings");
+        check(nativeSearch && nativeContains[0] && nativeContains[0] == nativeContains[1] && bypassStats.verify == verify,
+              "bypass search and both endpoints");
+    }
     check(expectRounding && memcmp(rounding, rounded, sizeof(rounded)) == 0, "whole-unit rounding");
     check(g_fixedConversionInstalled == !borealis, "fixed-point prerequisite");
     if (borealis)
@@ -260,9 +406,14 @@ int wmain(int argc, wchar_t** argv) {
     blocks(g_designCache.blocks, 6);
     check(g_scriptMathInstalled && g_scriptMathAt && g_scriptMathAt[0] == 0xFF && g_scriptMathAt[1] == 0x25,
           "script math remainder jump");
+    check(g_districtGuardInstalled && g_districtGuardAt && g_districtGuardAt[0] == 0xFF && g_districtGuardAt[1] == 0x25,
+          "remove_all_districts guard jump");
     check(g_filesOn && g_origCreateFileW && g_origGetAttributes, "file lookup import hooks");
     if (!borealis)
         check(TestSidebarLayout(self, image), "4.5.x left sidebar batch and final layout dispatch");
+    g_log = nullptr; // The injected picker failure logs an expected error.
+    check(TestGovernorInstall(image), "governor rollback and retry");
+    g_log = stdout;
     check(FinalizeExecutableMemory() && !g_execBlocks.empty(), "finalize executable stub blocks");
     for (const ExecBlock& block : g_execBlocks) {
         MEMORY_BASIC_INFORMATION mbi{};
@@ -274,6 +425,7 @@ int wmain(int argc, wchar_t** argv) {
         puts("FAIL native stockpile fallback must check resource slots after an arithmetic fault");
     }
     g_log = nullptr;
+    combatcheck::Run(check);
     DeleteCriticalSection(&g_logLock);
     VirtualFree(base, 0, MEM_RELEASE);
     FreeLibrary(mod);

@@ -67,7 +67,10 @@ bool Ready() {
 }
 }
 
+#include "fleetsort_callbacks.inl"
+
 int main() {
+    CheckFleetSorting();
     g_mpStoreOn = g_storeOn = true;
     g_globalLoaded = true;
     g_mp.session = &currentIdler;

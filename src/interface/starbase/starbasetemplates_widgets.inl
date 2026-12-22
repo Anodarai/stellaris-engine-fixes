@@ -196,20 +196,6 @@ void StarbaseClosePanel(uint8_t* view) {
     StarbaseHidePanelButtons();
 }
 
-// The button called `name` among the container window's own buttons, or nullptr.
-uint8_t* StarbaseWindowButton(uint8_t* window, std::string_view name) {
-    using namespace uinavigation;
-    auto* names = Field<game::String*>(window + 0x678, 8);
-    auto* buttons = Field<uint8_t**>(window + 0x660, 8);
-    const int count = Field<int>(window + 0x678, 0x14);
-    if (!names || !buttons || count < 0 || count > 4096 || count != Field<int>(window + 0x660, 0x14))
-        return nullptr;
-    for (int i = 0; i < count; ++i)
-        if (std::string_view(names[i].data(), names[i].size) == name)
-            return buttons[i];
-    return nullptr;
-}
-
 // A CButtonStandard whose primary vftable has the MoveTo, SetAlpha and SetModulateColor we located.
 bool StarbaseIconButton(uint8_t* button) {
     using namespace starbasetemplates;
@@ -246,8 +232,8 @@ void AddAutoUpgradeIcon(uint8_t* root, uint8_t* view) {
     auto* defenses = reinterpret_cast<NamedLookup>(g_navigation.locations.window)(root, &defensesName);
     auto* capacity =
         defenses ? reinterpret_cast<NamedLookup>(g_navigation.locations.window)(defenses, &capacityName) : nullptr;
-    auto* upgrade = capacity ? StarbaseWindowButton(capacity, "upgrade") : nullptr;
-    auto* disband = capacity ? StarbaseWindowButton(capacity, "disband_all") : nullptr;
+    auto* upgrade = capacity ? GuiWindowButton(capacity, "upgrade") : nullptr;
+    auto* disband = capacity ? GuiWindowButton(capacity, "disband_all") : nullptr;
     auto* type = StarbaseIconButton(upgrade) ? Field<uint8_t*>(upgrade, kButtonType) : nullptr;
     if (!type || Method<void (*)()>(type, 0x68) != reinterpret_cast<void (*)()>(g_navigation.locations.buttonFactory)) {
         Log(LogLevel::Warn, "starbase_autoupgrade",

@@ -604,6 +604,9 @@ void AutoBenchFrame(uint8_t* idler) {
         }
         g_autoBench.state = state;
         g_autoBench.phase = AutoBenchPhase::Warmup;
+#ifdef SEF_DEV_STATS
+        numericspeed::Summary();
+#endif
         Log(LogLevel::Info, "sef_auto_bench", "ready_tick_ms=%llu save_date=%s run=%zu", ready, FormatDate(date).c_str(),
             g_autoBench.index + 1);
         if (!g_autoBench.warmupDays) {
@@ -630,6 +633,9 @@ void AutoBenchFrame(uint8_t* idler) {
         return;
     if (phase == AutoBenchPhase::Finished) {
         FinishBench(g_autoBench.end);
+#ifdef SEF_DEV_STATS
+        numericspeed::Summary();
+#endif
         ToggleScriptProfiler("off");
         if (!idler[g_bench.idlerPaused] && !SetBenchPaused(idler, true)) {
             FailAutoBench("the game's pause setter did not pause after the benchmark");

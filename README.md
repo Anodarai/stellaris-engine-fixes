@@ -11,8 +11,9 @@ correctly in a running campaign.
 - **Download:** the [latest release](https://github.com/Anodarai/stellaris-engine-fixes/releases/latest).
 - **Install:** close Stellaris and copy `winmm.dll`, `stellaris-engine-fixes.ini` and, for
   [automatic updates](docs/DETAILS.md#game-compatibility--updater), `sef-updater.exe` beside
-  `stellaris.exe` (Steam: **Manage → Browse local files**).
-- **Uninstall:** delete `winmm.dll` (and `sef-updater.exe`).
+  `stellaris.exe` (Steam **Manage → Browse local files**). Copy `sef-crash-reporter.exe` from the ZIP
+  to enable crash reporting, including when upgrading through the updater.
+- **Uninstall:** delete `winmm.dll` and any installed SEF companion executables.
 - **Unsupported game build:** the DLL checks the SHA-256 of `stellaris.exe`. On a build it doesn't
   list, such as a newer game update, it installs nothing, shows a notice and the game runs unmodified.
 - **Logs:** `stellaris-engine-fixes.log` beside `winmm.dll` says what installed and what didn't;
@@ -21,14 +22,15 @@ correctly in a running campaign.
   [Script storage](docs/script-storage.md) · [Development](docs/development.md) ·
   [Benchmarks](BENCHMARKS.md)
 
-Features marked **NEW** were added in **v0.4.4**. Stellaris 4.6.2 (Steam and GOG) is supported.
+Features marked **NEW** were added in **v0.4.5**. See the [v0.4.5 release notes](release-notes/v0.4.5.md).
 
 ---
 
 ## Interface (`[interface]`, on by default)
 
-- **Outliner natural sorting** — Sorts fleets and megastructures naturally by name ("Fleet 2"
-  before "Fleet 10").
+- **Military fleet sorting** (`fleet_sort`, **NEW**) — Click the outliner header's **Name / Date / Game**
+  button to sort by natural name, oldest recorded creation date, or the game's order. Megastructures
+  keep natural name sorting. ([configuration](docs/configuration.md#interface--interface))
 - **Wars in the outliner** (`outliner_wars`) — A live Wars group showing war exhaustion,
   active and recent battles, incoming enemy fleets, invasions, occupations and unheld claims, plus a
   Hostile block for pirates, monsters and crises. ([more](docs/DETAILS.md#wars-in-the-outliner))
@@ -47,14 +49,14 @@ Features marked **NEW** were added in **v0.4.4**. Stellaris 4.6.2 (Steam and GOG
 - **Ship design library** (`ship_design_library`) — Save and load ship designs across games and
   empires, reporting missing or locked parts.
   ([more](docs/DETAILS.md#starbase-templates--ship-design-library))
-- **Espionage operation repeat** (`espionage_repeat` **NEW**) — Adds a **Repeat** checkbox in the
+- **Espionage operation repeat** (`espionage_repeat`) — Adds a **Repeat** checkbox in the
   espionage operation window to automatically relaunch the same operation after it finishes.
 
 ---
 
 ## Performance (`[speed]`, `[mimalloc]`, on by default)
 
-None of these change simulation results. See [BENCHMARKS.md](BENCHMARKS.md) for measured gains.
+These settings aim to preserve simulation results. See [BENCHMARKS.md](BENCHMARKS.md) for measured gains.
 
 **Loading & saving**
 - **File, token & reference caches** (`fast_file_lookups`, `fast_token_rebuild`,
@@ -80,8 +82,15 @@ None of these change simulation results. See [BENCHMARKS.md](BENCHMARKS.md) for 
 - **Design upkeep & GUI caches** (`design_upkeep_once`, `latest_design_cache`, `ui_power_cache`,
   `fleet_upgrade_cache`, `cursor_path_cache`, `tooltip_cache`) — Computes design upkeep
   multipliers once per category and caches display-only UI queries.
+- **Faster fleet and ship calculations** (**NEW**) — Reuses component damage, military power and AI
+  fleet health calculations, speeds up the numeric fixes, and on 4.6.0+ keeps unchanged ship design
+  values through fleet merges. Enabled by default.
+- **Experimental speedups** (**NEW**, off by default) — Shared modifier copies and faster modifier
+  merges, Boolean triggers, combat targeting and bypass lookups. The [configuration reference](docs/configuration.md#simulation-and-rendering)
+  lists the individual switches.
 - **Benchmarking & headless mode** (`sef_bench`, `[headless]`) — In-game measurement and a
-  no-render runner for benchmarks. ([more](docs/DETAILS.md#console-commands-headless--diagnostics))
+  benchmark runner. Headless mode now draws a frame every five seconds by default to curb memory
+  growth during long runs. **NEW** ([configuration](docs/configuration.md#headless-mode--headless))
 
 ---
 
@@ -91,7 +100,12 @@ Fixes places where the country AI's code disagrees with itself or its defines. T
 empires play and are part of the multiplayer checksum.
 - **Economy & building:** `build_plan_keep`, `build_plan_skip_unaffordable`,
   `expansion_refresh_monthly`, `colonizer_idle_days`, `constructor_idle_days`,
-  `survey_blacklist_monthly`.
+  `survey_blacklist_monthly`. The AI now discounts idle pops when deciding whether to build more
+  housing (`housing_need_minus_idle`, **NEW**).
+- **Experimental AI economy** (**NEW**, off by default) — The Economic Governor
+  (`economic_governor`) weighs reserves, upkeep, colony stability and workforce when steering the AI
+  economy. `planet_automation` lets regular AI empires use the game's colony automation, and
+  `build_plan_multi_build` lets the weekly build plan place orders on multiple colonies.
 - **War & fleets:** `opportunist_wars`, `war_distance_slope`, `war_plan_check`,
   `boss_threat_floor`, `truce_war_divisor`, `unassigned_fleets_all`,
   `leave_war_enemy_claims`, `rival_priority_to_neutral`.
@@ -111,6 +125,10 @@ values are unchanged; results differ only where the game's own arithmetic overfl
   `diplomatic_weight_arithmetic`, `fixed_point_conversion`, `military_power_display`.
 - **Script math** (`script_math_remainder`) — `@[ x % 0 ]` gives `0` instead of crashing
   the game while it loads.
+- **Empty colonies** (`remove_all_districts_guard`, **NEW**) — Prevents a crash when the
+  `remove_all_districts` script effect runs on a colony with no districts.
+- **Extreme ship regeneration** (`ship_regen_overflow`, **NEW**, off by default) — Prevents an
+  overflowing repair or regeneration from dropping hull, armor or shields to one hit point.
 
 ---
 
@@ -138,6 +156,9 @@ Adds toggles to the game's fleet automation settings. They start unchecked on ea
   achieved, which also skips their daily checks.
 - **Modifier cascade gate** (`[gameplay] modifier_cascade_gate`) — Skips cascading
   country and relay modifier updates to children when the rebuilt parent is unchanged.
+- **Empire quotas** (`[empire_quotas]`, **NEW**, 4.6.2) — Set minimums, maximums or percentages
+  for randomly generated empires by ethics, authority, civics, origin, species class or nomad status.
+  [Rule syntax](docs/configuration.md#empire-quotas--empire_quotas)
 - **Spawned systems** (`[galaxy] spawn_lane_clearance`, `fast_hyperlane_distances`) — Hyperlanes of
   systems created by `spawn_system` cross no other lane; the distance table is updated instead of
   rebuilt.
@@ -150,11 +171,20 @@ Adds toggles to the game's fleet automation settings. They start unchecked on ea
 
 ---
 
+## Crash reporting (**NEW**)
+
+With `sef-crash-reporter.exe` installed, a crash can open a GitHub issue draft for you to review.
+Stellaris writes its crash files locally. The reporter leaves them on your computer, and you decide
+whether to submit the issue. [Configuration](docs/configuration.md#crash-reporting--crash_reporting)
+
 ## Optional launcher mods
 
 The release ZIP's `mods` folder holds normal Stellaris mods. Copy a folder into
 `Documents\Paradox Interactive\Stellaris\mod\` and enable it in the launcher playset; copy it again
-after updating the DLL. See the [list](docs/DETAILS.md#optional-launcher-mods).
+after updating the DLL. The [mod list](docs/DETAILS.md#optional-launcher-mods) includes two new
+entries (**NEW**). **Enclave Auto-Renewal** renews existing Curator, Artisan and strategic resource deals at
+the current price on 4.6 with Leviathans. **SEF AI Economy** is an experimental gameplay mod for
+AI economic planning and colony automation.
 
 ## Building
 

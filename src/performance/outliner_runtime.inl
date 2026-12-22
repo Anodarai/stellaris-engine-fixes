@@ -1,4 +1,4 @@
-// The outliner's sorting: fleets by name (a hook on the comparator the game's stable sort calls)
+// The outliner's sorting: fleets by name or date (a hook on the comparator the game's stable sort calls)
 // and megastructures by name (the group has no sort of its own; the hook replays its entries in
 // order). Names are compared as natsort.h does. Included by dllmain.cpp inside its anonymous
 // namespace, after the hooking helpers.
@@ -40,7 +40,7 @@ int64_t FleetAgeRaw(uint8_t* fleet) {
             if (!ship)
                 continue;
             int32_t date = *reinterpret_cast<int32_t*>(ship + g_fleet.shipDateOffset);
-            if (date < oldest)
+            if (date > 0 && date < oldest)
                 oldest = date;
         }
         return oldest;
@@ -49,10 +49,12 @@ int64_t FleetAgeRaw(uint8_t* fleet) {
     }
 }
 
-struct FleetKey {
-    std::string name; // markup stripped
-    int32_t oldestShip = INT_MAX;
-};
+using FleetKey = fleetsort::Key;
+fleetsort::Mode g_fleetDefault = fleetsort::Mode::Name;
+fleetsort::Mode g_fleetMode = fleetsort::Mode::Name;
+fleetsort::Mode g_fleetPassMode = fleetsort::Mode::Name;
+int32_t FleetCreationDate(uint32_t id, uint8_t* fleet);
+void UpdateFleetSortButton(uint8_t* group);
 
 // A game read faulted: fall back to the original order for good. Takes effect at the next
 // update, since switching comparators mid-sort would break the sort's ordering guarantees
@@ -73,15 +75,15 @@ FleetKey BuildFleetKey(uint32_t id) {
         return key; // vanished fleets sort first, consistently
     char buf[512];
     int n = FleetNameRaw(fleet, buf, sizeof(buf));
-    int64_t age = FleetAgeRaw(fleet);
+    int32_t age = FleetCreationDate(id, fleet);
     if (n < 0 || age < 0) {
-        Log(LogLevel::Error, "fleets", "%s reading fleet %08X (name=%d age=%lld); fleets fall back to the game's order",
+        Log(LogLevel::Error, "fleets", "%s reading fleet %08X (name=%d age=%d); fleets fall back to the game's order",
             n == -2 ? "unexpected name function" : "fault", id, n, age);
         g_fleetFailed = true;
         return key;
     }
     key.name = natsort::StripMarkup(std::string_view(buf, n));
-    key.oldestShip = static_cast<int32_t>(age);
+    key.created = age;
     ++g_fleetKeyBuilds;
     return key;
 }
@@ -96,10 +98,7 @@ const FleetKey& FleetKeyFor(uint32_t id) {
 bool FleetLess(uint32_t a, uint32_t b) {
     const FleetKey& ka = FleetKeyFor(a);
     const FleetKey& kb = FleetKeyFor(b);
-    int c = natsort::Compare(ka.name, kb.name);
-    if (c != 0)
-        return c < 0;
-    return ka.oldestShip < kb.oldestShip; // equal: false, so the stable sort keeps ID order
+    return fleetsort::Less(g_fleetPassMode, ka, kb);
 }
 
 bool __fastcall CompareHook(void* cmp, uint32_t a, uint32_t b) {
@@ -120,8 +119,8 @@ void LogFleetOrder(void* group) {
     Log(LogLevel::Debug, "fleets", "fleet order for group %p (%zu fleets):", group, g_fleetPassIds.size());
     for (uint32_t id : g_fleetPassIds) {
         const FleetKey& k = FleetKeyFor(id);
-        Log(LogLevel::Debug, "fleets", "  %08X  %-40s oldest ship %s", id, k.name.c_str(),
-            FormatDate(k.oldestShip).c_str());
+        Log(LogLevel::Debug, "fleets", "  %08X  %-40s created %s", id, k.name.c_str(),
+            FormatDate(k.created).c_str());
     }
 }
 
@@ -130,7 +129,10 @@ int __fastcall FleetGroupUpdateHook(void* group, bool countOnly) {
     g_fleetPassIds.clear();
     uint64_t comparesBefore = g_fleetCompares;
     LONGLONG t0 = devstats::Ticks();
-    g_inFleetPass = !g_fleetFailed;
+    if (!g_fleetFailed)
+        UpdateFleetSortButton(static_cast<uint8_t*>(group));
+    g_fleetPassMode = g_fleetMode;
+    g_inFleetPass = !g_fleetFailed && g_fleetPassMode != fleetsort::Mode::Vanilla;
     int result = g_origFleetUpdate(group, countOnly);
     g_inFleetPass = false;
     LONGLONG t1 = devstats::Ticks();

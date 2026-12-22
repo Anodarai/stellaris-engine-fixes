@@ -69,18 +69,35 @@ bool BeforeAiUpdate(uint8_t* core) {
     }
 }
 
+// The game posts commands after parallel planning. Bound reuse to this one
+// invocation, even if a nested AI update or an exception interrupts the job.
+__declspec(noinline) uint64_t PlanWithHullCache(uint8_t* core) {
+    shipreuse::HullTable table{};
+    auto previous = shipreuse::planning;
+    shipreuse::planning = &table;
+    __try {
+        return g_origAiUpdate(core);
+    } __finally {
+        shipreuse::planning = previous;
+    }
+}
+
 uint64_t __fastcall AiUpdateHook(uint8_t* core) {
-    if (!g_aiUpdateFailed && !BeforeAiUpdate(core)) {
+    if ((g_aiSchedule || g_aiRandomCheck) && !g_aiUpdateFailed && !BeforeAiUpdate(core)) {
         g_aiUpdateFailed = true;
         Log(LogLevel::Error, "ai_schedule", "fault; off from now on");
     }
+    if (shipreuse::hull.Active() && g_originalHull[0] && !g_fleetStatsFailed)
+        return PlanWithHullCache(core);
     return g_origAiUpdate(core);
 }
 
 void InstallAiSchedule(bool schedule, bool random) {
-    if (!g_bench.gameState) {
+    if (!g_bench.gameState && (schedule || random)) {
         Log(LogLevel::Error, "ai_schedule", "the game date wasn't found (see the ticks line); off");
-        return;
+        if (!shipreuse::hull.Active())
+            return;
+        schedule = random = false;
     }
     g_aiSchedule = schedule;
     g_aiRandomCheck = random;

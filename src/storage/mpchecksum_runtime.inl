@@ -37,6 +37,8 @@ void InstallMpChecksum(HMODULE self, const locate::Image& img) {
     mpchecksum::AddFleetAutomation(g_faScience, g_faMilitary, g_faArmy, g_faPowerPercent, g_faListsHash, settings);
     // The keys whose sources multiply (modifiercurve_runtime.inl, installed first).
     mpchecksum::AddModifierCurve(g_mcOn.load(), g_mcKeysHash, settings);
+    // New galaxies' random empires (empirequotas_runtime.inl, installed first).
+    mpchecksum::AddEmpireQuotas(g_eqOn, g_eqRulesHash, settings);
     g_mpText = mpchecksum::Fingerprint(settings);
     if (g_mpText.empty()) {
         Log(LogLevel::Info, "multiplayer",

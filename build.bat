@@ -34,7 +34,7 @@ for %%p in (winmm version alloctest numeric-install-test mpstore-runtime-test st
 set MIINC=/I third_party\mimalloc\include
 rem mimalloc, as one unit (its own warning level; built as C++ as its MSVC build does).
 cl /nologo /std:c++17 /O2 /MT /TP /DNDEBUG %MIINC% /c third_party\mimalloc\src\static.c /Fobuild\mimalloc.obj || exit /b 1
-set CLFLAGS=/nologo /std:c++17 /O2 /MT /EHsc /W4 %STATS% %MIINC%
+set CLFLAGS=/nologo /std:c++17 /O2 /MT /EHsc /W4 /bigobj %STATS% %MIINC%
 set LINKFLAGS=/NOLOGO /DEBUG /INCREMENTAL:NO
 cl %CLFLAGS% /DSEF_PROXY_WINMM /LD src\dllmain.cpp build\mimalloc.obj /Fobuild\winmm\ /Fdbuild\winmm\ /Fe:build\winmm\winmm.dll /link %LINKFLAGS% /PDB:build\winmm\winmm.pdb advapi32.lib || exit /b 1
 rem The dev build gets the whole ini; the release ini leaves out the *_verify settings and [diagnostics].

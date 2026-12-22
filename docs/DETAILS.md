@@ -61,11 +61,14 @@ Copy any folder from `mods/` into `Documents\Paradox Interactive\Stellaris\mod\`
 - **`sef_ai_expansion`** — Raises the AI's priority for claiming empty dead-end systems inside its own territory. A defines mod; works without the DLL.
 - **`sef_xenophile_council_refresh`** — Absolute Xenophile empires re-add their council modifier only when the council's species count changes, instead of on every leader assignment (a measurable share of late-game modifier recomputation). Same multipliers as vanilla; works without the DLL.
 
+- **`sef_enclave_renewal`** — Renews supported enclave deals you already purchased on Stellaris 4.6 with Leviathans. Copy both the folder and the `sef_enclave_renewal.mod` file. See [Enclave Auto-Renewal](../mods/sef_enclave_renewal/README.md) for spending, notifications and compatibility.
+- **`sef_ai_economy`** — Experimental gameplay mod that changes AI economic plans, colony automation and investment choices.
+
 ## Console Commands, Headless & Diagnostics
 
 - `sef_bench [seconds]` (`stop`, `show`, `combat on|off`) — Measures days/sec and main-thread split (simulation, in-tick frames, between-tick frames).
 - `sef_spawn test [count] [initializer]` (`show`, `stop`) — Measures `spawn_system` phases and lane crossings.
-- **`[headless]`** (`enabled=1`, `hide_window=1`, `sound=0`, `device=warp`, `affinity=...`, `threads=N`, `run_speed=5`) — Runs the simulation without rendering for benchmarks and unattended runs.
+- **`[headless]`** (`enabled=1`, `hide_window=1`, `sound=0`, `device=warp`, `affinity=...`, `threads=N`, `run_speed=5`) — Skips most rendering for benchmarks and unattended runs. Draws one frame every five seconds by default to curb memory growth.
 - **`[diagnostics]`:** `ai_fleet_country`/`ai_fleet_system` (AI fleet trace), `spawn_trace=1`, `hyperlane_distances_verify=1`, `frame_probe=1` (dev build).
 
 ## Game Compatibility & Updater

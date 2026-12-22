@@ -114,9 +114,17 @@ inline Integer Adjustments(const Locations& l, uint8_t* design, uint8_t* mods, b
     for (size_t i = 0; i < components.size(); ++i) {
         auto c = components[i];
         auto base = componentmath::Damage(l.components, c, c[l.componentKind] == 2, weighted);
-        auto changed = Mul(base, Integer(100000) + ComponentModifier(l, c, mods, 0));
-        changed = Mul(changed, Integer(100000) + ComponentModifier(l, c, mods, 1));
-        result += (changed - base) * Integer(counts[i]);
+        const auto first = ComponentModifier(l, c, mods, 0);
+        const auto second = ComponentModifier(l, c, mods, 1);
+        const bool skip = shipreuse::neutral.Active() && first.Zero() && second.Zero();
+        if (skip && !shipreuse::neutral.verify)
+            continue;
+        auto changed = Mul(base, Integer(100000) + first);
+        changed = Mul(changed, Integer(100000) + second);
+        auto delta = (changed - base) * Integer(counts[i]);
+        if (skip)
+            shipreuse::neutral.Compared(delta.Zero());
+        result += delta;
     }
     return result;
 }

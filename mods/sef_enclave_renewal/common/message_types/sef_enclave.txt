@@ -1,0 +1,9 @@
+message_type = {
+	key = "SEF_ENCLAVE_RENEWED"
+	name = "SEF_ENCLAVE_RENEWED_TITLE"
+	icon = "GFX_message_enclave_diplomatic_interactions"
+	category = diplomacy
+	default_notification = yes
+	default_popup = no
+	default_autopause = no
+}

@@ -14,14 +14,16 @@ static void Check(const std::vector<int32_t>& types, int32_t a, int32_t b, bool 
     const int32_t* p = types.empty() ? nullptr : types.data();
     shipmod::Found want = shipmod::FindScalar(p, n, a, b);
     shipmod::Found sse = shipmod::FindSse2(p, n, a, b);
-    if (sse.first != want.first || sse.second != want.second) {
+    auto single = shipmod::FindSse2<false>(p, n, a, b);
+    if (sse.first != want.first || sse.second != want.second || single.first != want.first || single.second != -1) {
         if (++g_failures <= 10)
             printf("FAIL sse2 n=%d a=%d b=%d: got %d,%d want %d,%d\n", n, a, b, sse.first, sse.second, want.first,
                    want.second);
     }
     if (avx2) {
         shipmod::Found av = shipmod::FindAvx2(p, n, a, b);
-        if (av.first != want.first || av.second != want.second) {
+        single = shipmod::FindAvx2<false>(p, n, a, b);
+        if (av.first != want.first || av.second != want.second || single.first != want.first || single.second != -1) {
             if (++g_failures <= 10)
                 printf("FAIL avx2 n=%d a=%d b=%d: got %d,%d want %d,%d\n", n, a, b, av.first, av.second, want.first,
                        want.second);

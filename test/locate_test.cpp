@@ -8,17 +8,25 @@
 #include <cstring>
 
 #include "../src/ai/aibossthreat.h"
+#include "../src/ai/aihousingneed.h"
+#include "../src/ai/aiplanetautomation.h"
+#include "../src/ai/aigovernor.h"
+#include "../src/ai/aigovernor_patterns.h"
+#include "../src/ai/planorders.h"
 #include "../src/ai/aifleettrace.h"
 #include "../src/ai/aiwarguard.h"
 #include "../src/ai/ai_patterns.h"
 #include "../src/core/locate.h"
+#include "../src/core/crashreport_patterns.h"
 #include "../src/core/updatedialog_patterns.h"
 #include "../src/gameplay/achievements_patterns.h"
 #include "../src/gameplay/empirefocus_patterns.h"
 #include "../src/gameplay/modifiercurve_patterns.h"
 #include "../src/gameplay/stockpiledecay_patterns.h"
+#include "../src/galaxy/empirequotas_patterns.h"
 #include "../src/gameplay/modifiercascade_patterns.h"
 #include "../src/numeric/scriptmath.h"
+#include "../src/numeric/districtguard.h"
 #include "../src/interface/uinavigation_runtime.h"
 #include "../src/performance/heap_patterns.h"
 #include "../src/performance/outliner_patterns.h"
@@ -26,6 +34,12 @@
 #include "../src/performance/startup_patterns.h"
 #include "../src/performance/gui_cache_patterns.h"
 #include "../src/performance/speed_patterns.h"
+#include "../src/performance/modifiermerge_patterns.h"
+#include "../src/performance/modifierclone_patterns.h"
+#include "../src/performance/designvalues_patterns.h"
+#include "../src/performance/rebuildcauses_patterns.h"
+#include "../src/performance/triggerdispatch_patterns.h"
+#include "../src/performance/combatwork_patterns.h"
 #include "../src/performance/modifierlookup.h"
 #include "../src/performance/tick_patterns.h"
 #include "../src/performance/headless_patterns.h"
@@ -215,6 +229,14 @@ int main(int argc, char** argv) {
             ++failures;
         }
     };
+    auto* crashLaunch = crashreport::LocateLaunch(img, error);
+    if (!crashLaunch) {
+        printf("FAIL Crash reporter launch: %s\n", error.c_str());
+        ++failures;
+    } else {
+        expect("Crash reporter launch", rva(crashLaunch), 0x1cacd61);
+    }
+
     auto* contactsReset = uinavigation::LocateContactsScrollReset(img, error);
     if (!contactsReset) {
         printf("FAIL Contacts scroll: %s\n", error.c_str());
@@ -312,6 +334,19 @@ int main(int argc, char** argv) {
         printf("FAIL benchmark: %s\n", error.c_str());
         return 1;
     }
+    locate::FleetHistoryLocations history;
+    locate::FleetHeader header;
+    if (!locate::LocateFleetHistory(img, loc, bench.gameState, history, error) ||
+        !locate::LocateFleetHeader(img, loc, header, error)) {
+        printf("FAIL fleet sorting: %s\n", error.c_str());
+        return 1;
+    }
+    printf("fleet create +%llX (%zu bytes), merge +%llX, window +%zx, ownership +%zx\n",
+           rva(history.create), history.createStolen, rva(history.merge), header.window, header.ownership);
+    expect("fleet creation", rva(history.create), 0x2689b0);
+    expect("fleet merge", rva(history.merge), 0xc84e50);
+    expect("fleet header window", header.window, 0x70);
+    expect("fleet ownership", header.ownership, 0x1c0);
     printf("located the benchmark's functions\n");
     expect("console Execute", rva(bench.execute), 0x1b43650);
     expect("consoleLockedFlag", bench.consoleLockedFlag, 0xa9);
@@ -326,6 +361,23 @@ int main(int argc, char** argv) {
     expect("stateTick", bench.stateTick, 0x8);
     expect("stateDate", bench.stateDate, 0xc0);
     expect("RenderFrame", rva(bench.renderFrame), 0x24bdd0);
+    combatwork::Targets targets;
+    combatwork::ControllerSites controllers;
+    combatwork::BypassSites bypass;
+    if (!combatwork::LocateTargets(img, targets, error) ||
+        !combatwork::LocateControllers(img, bench, controllers, error) ||
+        !combatwork::LocateBypasses(img, bypass, error)) {
+        printf("FAIL combat or bypass: %s\n", error.c_str());
+        return 1;
+    }
+    printf("combat work: loop +%llX type %u, controller +%llX, search +%llX checks +%llX/+%llX\n",
+           rva(targets.parallelCall), targets.initialType, rva(controllers.settingsCall), rva(bypass.searchCall),
+           rva(bypass.contains[0]), rva(bypass.contains[1]));
+    expect("combat targeting loop", rva(targets.parallelCall), 0xa0c12a);
+    expect("combat country flags", rva(controllers.settingsCall), 0xa0b8ff);
+    expect("bypass path search", rva(bypass.searchCall), 0x765421);
+    expect("bypass origin", rva(bypass.contains[0]), 0x7762c7);
+    expect("bypass destination", rva(bypass.contains[1]), 0x7762e1);
     locate::TickPhaseCalls phases;
     if (!locate::LocateTickPhases(bench, phases, error)) {
         printf("FAIL tick phases: %s\n", error.c_str());
@@ -525,6 +577,59 @@ int main(int argc, char** argv) {
     expect("fleet sort insertion call", rva(aiDist.insertionCall), 0xc01b6a + 44);
     expect("fleet sort stable call", rva(aiDist.stableCall), 0xc01b6a + 122);
 
+    modifiermerge::Locations merge;
+    triggerdispatch::Targets triggers;
+    if (!modifiermerge::Locate(img, merge, error) || !triggerdispatch::Locate(img, triggers, error)) {
+        printf("FAIL modifier merge or trigger dispatch: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located merge call +%llX, trigger Evaluate +%llX, AND +%llX, OR +%llX, NOR +%llX, scripted +%llX\n",
+           rva(merge.call), rva(triggers.evaluate), rva(triggers.andFn), rva(triggers.orFn), rva(triggers.norFn),
+           rva(triggers.scripted));
+    expect("unscaled modifier merge call", rva(merge.call), 0x231927);
+    expect("CTrigger::Evaluate", rva(triggers.evaluate), 0x344bb0);
+    expect("CAndTrigger::ActualEvaluate", rva(triggers.andFn), 0x346a00);
+
+    // 4.6.0 and later only; 4.5.x's Clone is another vtable slot with another layout.
+    modclone::Locations modClone;
+    if (!modclone::Locate(img, modClone, error)) {
+        if (locate::IsLoadRequestBuild(img)) {
+            printf("FAIL modifier clone: %s\n", error.c_str());
+            ++failures;
+        } else {
+            printf("SKIP modifier clone (before 4.6.0): %s\n", error.c_str());
+        }
+    } else {
+        printf("located CPdxModifier::Clone 0x%llX, record calls return to 0x%llX/0x%llX, refcount 0x%llX/0x%llX\n",
+               rva(modClone.clone), rva(modClone.returns[0]), rva(modClone.returns[1]), rva(modClone.bump),
+               rva(modClone.release));
+    }
+
+    // 4.6.0 and later only: 4.5.x reads no extra components.
+    designvals::Locations designValues;
+    if (!designvals::Locate(img, designValues, error)) {
+        if (locate::IsLoadRequestBuild(img)) {
+            printf("FAIL design values: %s\n", error.c_str());
+            ++failures;
+        } else {
+            printf("SKIP design values (before 4.6.0): %s\n", error.c_str());
+        }
+    } else {
+        printf("located RecalcSpecialValues call 0x%llX -> 0x%llX, implementation +0x%X, frame +0x%X\n",
+               rva(designValues.site), rva(designValues.recalc), designValues.layout.implOffset, designValues.frame);
+    }
+
+    // [diagnostics] modifier_rebuild_causes: every Windows build.
+    rebuildcauses::Locations rebuild;
+    if (!rebuildcauses::Locate(img, rebuild, error)) {
+        printf("FAIL modifier rebuild causes: %s\n", error.c_str());
+        ++failures;
+    } else {
+        printf("located the modifier flush 0x%llX (flags +%X/+%X/+%X), Invalidate 0x%llX, PerformImmediate 0x%llX\n",
+               rva(rebuild.update), rebuild.disabled, rebuild.busy, rebuild.dirty, rva(rebuild.invalidate),
+               rva(rebuild.performImmediate));
+    }
+
     locate::ShipModifierLocations shipMod;
     if (!locate::LocateShipModifiers(img, shipMod, error)) {
         printf("FAIL ship modifier lookups: %s\n", error.c_str());
@@ -643,6 +748,43 @@ int main(int argc, char** argv) {
             ++failures;
         }
     }
+    {
+        // [empire_quotas]: 4.6.2 only (the solver was compiled differently before); the build with the
+        // Sell surplus policy is the one it must be found in.
+        static const char kKey[] = "last_month_surplus_sales";
+        bool is462 = false;
+        for (const auto& s : img.data)
+            is462 |= std::search(s.begin, s.end, kKey, kKey + sizeof kKey) != s.end;
+        empirequotas::Locations quotas;
+        std::string quotaError;
+        const bool found = empirequotas::Locate(img, quotas, quotaError);
+        if (found)
+            printf("located the empire generator at 0x%llX (solver call 0x%llX, DoStart 0x%llX called at 0x%llX, civic "
+                   "draw 0x%llX, civic fill called at 0x%llX, nomad shuffle 0x%llX; designs +0x%X x 0x%X, flag +0x%X, classes +0x%X; solver ethics +0x%X, candidates "
+                   "+0x%X..+0x%X; databases +0x%X/+0x%X)\n",
+                   rva(quotas.randomize), rva(quotas.solveCall), rva(quotas.doStart), rva(quotas.doStartCall),
+                   rva(quotas.civicDrawCall), rva(quotas.fillCivicsCall), rva(quotas.nomadShuffleCall), quotas.designs, quotas.designSize, quotas.randomizedFlag, quotas.classes,
+                   quotas.ethics, quotas.preferredEthics, quotas.potentialOrigins, quotas.civicsDb.objects,
+                   quotas.civicsDb.count);
+        if (found)
+            printf("located the government solver's copy 0x%llX, _Config assignment 0x%llX and destructor 0x%llX\n",
+                   rva(quotas.solverCopy), rva(quotas.configAssign), rva(quotas.solverDestroy));
+        else
+            printf("no empire generator: %s\n", quotaError.c_str());
+        if (found != is462) {
+            printf("FAIL empire generator: %s on a build %s 4.6.2\n", found ? "found" : "not found",
+                   is462 ? "that is" : "before");
+            ++failures;
+        } else if (found &&
+                   (quotas.solveCall - quotas.randomize != 0x873 || quotas.doStartCall >= quotas.doStart ||
+                    quotas.randomizeCalls.size() != 2 || quotas.designs != 0x80 || quotas.designSize != 0xcc0 ||
+                    quotas.randomizedFlag != 0x80 || quotas.classes != 0x38 || quotas.ethics != 0x18 ||
+                    quotas.origin != 0x50 || quotas.potentialEthics != 0x3e0 || quotas.civicsDb.objects != 0x58 ||
+                    quotas.civicsDb.count != 0x64)) {
+            printf("FAIL empire generator: layout differs from 4.6.2's\n");
+            ++failures;
+        }
+    }
     uint8_t* mathRemainder = scriptmath::LocateRemainder(img, error);
     if (!mathRemainder) {
         printf("FAIL script math remainder: %s\n", error.c_str());
@@ -650,6 +792,14 @@ int main(int argc, char** argv) {
     }
     printf("located the script math remainder at 0x%llX\n", rva(mathRemainder));
     expect("script math remainder", rva(mathRemainder), 0x1bb34d0);
+    districtguard::Location districts;
+    if (!districtguard::Locate(img, districts, error)) {
+        printf("FAIL remove_all_districts: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located remove_all_districts\n");
+    expect("RemoveAllDistricts", rva(districts.function), 0x1727070);
+    expect("RemoveAllDistricts read", rva(districts.at), 0x1727151);
 
     locate::IncomeTargetLocations income;
     if (!locate::LocateIncomeTarget(img, income, error)) {
@@ -677,6 +827,7 @@ int main(int argc, char** argv) {
         {"the AI's day counters", locate::LocateAiSchedule},
         {"the AI's saved random", locate::LocateSavedRandom},
         {"the build plan's skip", locate::LocatePlanSkip},
+        {"the build plan's multi-build", locate::LocatePlanMultiBuild},
         {"the idle colony ship count", locate::LocateColonizerIdle},
         {"the construction ship's range", locate::LocateStationRange},
         {"the survey blacklist's clear", locate::LocateSurveyBlacklist},
@@ -689,6 +840,24 @@ int main(int argc, char** argv) {
             printf("FAIL AI fixes, %s: %s\n", part.what, error.c_str());
             return 1;
         }
+    }
+    // This setting must also locate independently when both other walk fixes are off.
+    locate::AiFixLocations multi;
+    if (!locate::LocatePlanMultiBuild(img, multi, error) || multi.planCheckCall != ai.planCheckCall ||
+        multi.planMultiBuildJump != ai.planMultiBuildJump || multi.planContinue != ai.planContinue) {
+        printf("FAIL standalone multi-build locator: %s\n", error.c_str());
+        return 1;
+    }
+    planorders::Pass orders, concurrent;
+    if (orders.Admit(nullptr) || !orders.Admit(&ai) || !orders.Admit(&multi) || orders.Admit(&ai) ||
+        orders.Size() != 2 || !concurrent.Admit(&ai)) {
+        printf("FAIL duplicate planet orders or shared order history\n");
+        return 1;
+    }
+    orders.Clear();
+    if (orders.Size() || !orders.Admit(&ai) || concurrent.Admit(&ai)) {
+        printf("FAIL resetting a weekly build plan\n");
+        return 1;
     }
     printf("located the AI fixes\n");
     aibossthreat::Locations boss;
@@ -703,6 +872,205 @@ int main(int argc, char** argv) {
     printf("located and tested the AI boss threat floor\n");
     expect("boss estimate store", rva(boss.site), 0xba4abf);
     expect("cached fleet power", boss.cachedPower, 0x308);
+    aihousingneed::Locations housing;
+    if (!aihousingneed::Locate(img, housing, error)) {
+        printf("FAIL AI housing need: %s\n", error.c_str());
+        return 1;
+    }
+    if (aihousingneed::NeedWithoutIdle(500000, 200000) != 300000 || aihousingneed::NeedWithoutIdle(500000, 900000) != 0 ||
+        aihousingneed::NeedWithoutIdle(-100000, 50000) != -100000 || aihousingneed::NeedWithoutIdle(500000, 0) != 500000) {
+        printf("FAIL AI housing need arithmetic\n");
+        return 1;
+    }
+    printf("located the AI housing need and the colony's available jobs\n");
+    expect("housing need", rva(housing.needs), 0xb4d780);
+    expect("colony jobs", housing.jobsData, 0x38);
+    expect("job workforce", housing.workforce, 0x90);
+    expect("job type", housing.jobType, 0x18);
+    expect("job available for AI", housing.availableForAi, 0xab1);
+    aiplanetautomation::Locations automation;
+    if (!aiplanetautomation::Locate(img, automation, error)) {
+        printf("FAIL AI planet automation: %s\n", error.c_str());
+        return 1;
+    }
+    aigovernor::Locations gov;
+    if (!aigovernor::Locate(img, automation.function, gov, error)) {
+        printf("FAIL AI economic governor: %s\n", error.c_str());
+        return 1;
+    }
+    {
+        // Offline unit tests for aigovernor.h pure logic.
+        const int64_t wPop = aigovernor::AdjustTechWeight("tech_robotic_workers", 100000);
+        const int64_t wMega = aigovernor::AdjustTechWeight("tech_orbital_arc_furnace", 100000);
+        const int64_t wTier = aigovernor::AdjustTechWeight("tech_alloys_1", 100000);
+        const int64_t wNorm = aigovernor::AdjustTechWeight("tech_lasers_2", 100000);
+        const int64_t wFill = aigovernor::AdjustTechWeight("tech_embassy_complex", 100000);
+        if (!(wPop > wMega && wMega > wTier && wTier > wNorm && wNorm > wFill && wFill > 0)) {
+            printf("FAIL AI governor tech weight ordering\n");
+            return 1;
+        }
+        const int64_t picks[] = {wFill, wPop, wNorm};
+        if (aigovernor::PickBestTechIndex(picks, 3, 42) != 1) {
+            printf("FAIL AI governor deterministic tech argmax\n");
+            return 1;
+        }
+        if (aigovernor::AdjustDesignationScore("col_city", 160000) != 10000 ||
+            aigovernor::AdjustDesignationScore("col_research", 100000) != 300000 ||
+            aigovernor::AdjustDesignationScore("col_foundry", 100000) != 400000 ||
+            aigovernor::AdjustDesignationScore("col_mining", 100000) != 100000) {
+            printf("FAIL AI governor designation scoring\n");
+            return 1;
+        }
+        int64_t cat0[2] = {100000, 0};
+        int64_t cat1[2] = {300000, 0};
+        int64_t* cats[2] = {cat0, cat1};
+        int64_t stocks[2] = {12000000, 12000000};
+        int64_t balance[2] = {200000, -100000};
+        cat0[1] = 100000;
+        if (aigovernor::DistributeStockpileUpkeep(cats, 2, 2, stocks, balance) != 1 ||
+            cat0[0] != 125000 || cat1[0] != 375000 || cat0[1] != 100000) {
+            printf("FAIL AI governor upkeep stockpile distribution\n");
+            return 1;
+        }
+        cat0[0] = cat1[0] = 50000LL * aigovernor::kFixedScale;
+        stocks[0] = 6000000LL * aigovernor::kFixedScale;
+        balance[0] = 100000LL * aigovernor::kFixedScale;
+        if (aigovernor::DistributeStockpileUpkeep(cats, 2, 1, stocks, balance) != 1 ||
+            cat0[0] != 75000LL * aigovernor::kFixedScale || cat1[0] != cat0[0] ||
+            aigovernor::ScaleFixed(INT64_MIN, 2, 1) != -aigovernor::kMaxSafeFixed ||
+            aigovernor::ScaleFixed(INT64_MAX, 3, 1) != aigovernor::kMaxSafeFixed) {
+            printf("FAIL AI governor wide scaling\n");
+            return 1;
+        }
+        // Phase 2: Job-slot micro unit tests.
+        if (aigovernor::TargetJobWorkforceLimit("soldier", 40000000) != 0 ||
+            aigovernor::TargetJobWorkforceLimit("clerk", 10000000) != 0 ||
+            aigovernor::TargetJobWorkforceLimit("trader", 50000000) != 20000000 ||
+            aigovernor::TargetJobWorkforceLimit("trader", 20000000) != -1 ||
+            aigovernor::TargetJobWorkforceLimit("physicist", 50000000) != -1) {
+            printf("FAIL AI governor job micro targeting\n");
+            return 1;
+        }
+        // Phase 3: Building build-plan weight unit tests.
+        if (aigovernor::AdjustBuildingPlanWeight("building_robot_assembly_plant", 100000) != 2000000 ||
+            aigovernor::AdjustBuildingPlanWeight("building_research_lab_1", 100000) != 300000 ||
+            aigovernor::AdjustBuildingPlanWeight("building_stronghold", 800000) != 100000 ||
+            aigovernor::AdjustBuildingPlanWeight("building_hydroponics_farm", 100000) != 100000) {
+            printf("FAIL AI governor building plan weighting\n");
+            return 1;
+        }
+        // Phase 4: Traditions & Ascension Perks unit tests.
+        if (aigovernor::AdjustTraditionCategoryWeight("tradition_genetics", 100000) != 5000000 ||
+            aigovernor::AdjustTraditionCategoryWeight("tradition_prosperity", 100000) != 1000000 ||
+            aigovernor::AdjustTraditionCategoryWeight("tradition_subterfuge", 400000) != 100000 ||
+            aigovernor::AdjustAscensionPerkWeight("ap_engineered_evolution", 100000) != 5000000 ||
+            aigovernor::AdjustAscensionPerkWeight("ap_arcology_project", 100000) != 3000000 ||
+            aigovernor::AdjustAscensionPerkWeight("ap_mastery_of_nature", 600000) != 100000) {
+            printf("FAIL AI governor tradition/perk weighting\n");
+            return 1;
+        }
+        // Phase 5: Building upgrades & District build-plan unit tests.
+        if (aigovernor::AdjustUpgradePlanWeight("building_research_lab_2", 100000) != 1000000 ||
+            aigovernor::AdjustUpgradePlanWeight("building_stronghold", 800000) != 100000 ||
+            aigovernor::AdjustUpgradePlanWeight("building_autochthon_monument", 100000) != 400000 ||
+            aigovernor::AdjustDistrictPlanWeight("district_arcology_arms_industry", 100000) != 400000 ||
+            aigovernor::AdjustDistrictPlanWeight("district_ark_harvest", 100000) != 400000 ||
+            aigovernor::AdjustDistrictPlanWeight("district_ark_city", 400000) != 100000) {
+            printf("FAIL AI governor upgrade/district weighting\n");
+            return 1;
+        }
+        // Phase 6: Personality-aware trade/science/militarist steering unit tests.
+        const auto pTrade = aigovernor::ClassifyPersonality("peaceful_traders");
+        const auto pSci = aigovernor::ClassifyPersonality("erudite_explorers");
+        const auto pMil = aigovernor::ClassifyPersonality("fanatic_purifiers");
+        if (pTrade != aigovernor::Personality::Trade || pSci != aigovernor::Personality::Science ||
+            pMil != aigovernor::Personality::Militarist ||
+            aigovernor::TargetJobWorkforceLimit("trader", 50000000, pTrade) != -1 ||
+            aigovernor::AdjustDesignationScore("col_city", 100000, pTrade) != 150000 ||
+            aigovernor::AdjustBuildingPlanWeight("building_commercial_zone", 100000, pTrade) != 300000 ||
+            aigovernor::AdjustTraditionCategoryWeight("tradition_mercantile", 100000, pTrade) != 1500000 ||
+            aigovernor::AdjustDistrictPlanWeight("district_rw_commercial", 100000, pTrade) != 200000 ||
+            aigovernor::AdjustBuildingPlanWeight("building_research_lab_1", 100000, pSci) != 500000 ||
+            aigovernor::AdjustBuildingPlanWeight("building_foundry_1", 100000, pMil) != 500000) {
+            printf("FAIL AI governor personality-aware weighting\n");
+            return 1;
+        }
+        // Phase 7 + 10: Open-job overbuilding gate (ignoring enforcers/idle worlds), excess-farmer trim, precincts.
+        if (!aigovernor::IsAlwaysUsefulBuilding("building_robot_assembly_plant") ||
+            !aigovernor::IsAlwaysUsefulBuilding("building_research_institute") ||
+            !aigovernor::IsAlwaysUsefulBuilding("building_research_lab_1") ||
+            !aigovernor::IsIdleJob("civilian") || aigovernor::IsIdleJob("miner") ||
+            !aigovernor::IsIgnoredOpenJob("enforcer") || aigovernor::IsIgnoredOpenJob("artisan") ||
+            aigovernor::AdjustBuildingPlanWeight("building_precinct_house", 100000) != 100000 ||
+            aigovernor::ApplyOpenJobGate(160000, 450LL * 100000, false) != 160000 ||
+            aigovernor::ApplyOpenJobGate(160000, 600LL * 100000, false) != 40000 ||
+            aigovernor::ApplyOpenJobGate(160000, 1100LL * 100000, false) != 10000 ||
+            aigovernor::ApplyOpenJobGate(160000, 1100LL * 100000, true) != 160000 ||
+            aigovernor::ShouldSkipDistrict("district_city", 300LL * 100000, false) ||
+            !aigovernor::ShouldSkipDistrict("district_city", 600LL * 100000, false) ||
+            aigovernor::ShouldSkipDistrict("district_ark_harvest", 600LL * 100000, false) ||
+            !aigovernor::ShouldSkipDistrict("district_farming", 0, true) ||
+            aigovernor::ShouldSkipDistrict("district_farming", 0, false) ||
+            aigovernor::TargetJobWorkforceLimit("farmer", 60000000, aigovernor::Personality::Balanced,
+                                                aigovernor::Runway::Normal) != -1 ||
+            aigovernor::TargetJobWorkforceLimit("farmer", 60000000, aigovernor::Personality::Balanced,
+                                                aigovernor::Runway::Surplus) != 40000000 ||
+            aigovernor::TargetJobWorkforceLimit("farmer", 20000000, aigovernor::Personality::Balanced,
+                                                aigovernor::Runway::Surplus) != 0 ||
+            aigovernor::TargetJobWorkforceLimit("farmer", 0, aigovernor::Personality::Balanced,
+                                                aigovernor::Runway::Short, 60LL * 100000, -1, 40000000) != 20000000) {
+            printf("FAIL AI governor Phase 7 overbuilding gate / farmer trim\n");
+            return 1;
+        }
+        // Phase 8-9: Stability guard, naval-cap soldier economics, and resource runway unit tests.
+        if (aigovernor::SoldierNavalCapValue(100LL * 100000, 100LL * 100000) != -1 ||
+            aigovernor::SoldierNavalCapValue(110LL * 100000, 100LL * 100000) != 0 ||
+            aigovernor::SoldierNavalCapValue(130LL * 100000, 100LL * 100000) != 1 ||
+            aigovernor::ClassifyRunway(300LL * 100000, 50LL * 100000) != aigovernor::Runway::Normal ||
+            aigovernor::ClassifyRunway(0, 0) != aigovernor::Runway::Normal ||
+            aigovernor::ClassifyRunway(1000LL * 100000, -100LL * 100000) != aigovernor::Runway::Short ||
+            aigovernor::ClassifyRunway(5000LL * 100000, -100LL * 100000) != aigovernor::Runway::Surplus ||
+            aigovernor::ClassifyRunway(2000LL * 100000, 30LL * 100000) != aigovernor::Runway::Surplus ||
+            aigovernor::AdjustDesignationScore("col_factory", 3200000, aigovernor::Personality::Balanced,
+                                               aigovernor::Runway::Surplus) != 100000 ||
+            aigovernor::AdjustDesignationScore("col_factory", 100000, aigovernor::Personality::Balanced,
+                                               aigovernor::Runway::Short) != 300000 ||
+            aigovernor::AdjustAscensionPerkWeight("ap_arcology_project", 100000) <=
+                aigovernor::AdjustAscensionPerkWeight("ap_one_vision", 100000) ||
+            !aigovernor::IsAscensionPathPerk("ap_mind_over_matter") ||
+            aigovernor::IsAscensionPathPerk("ap_one_vision") ||
+            !aigovernor::IsWorldAscensionPerk("ap_arcology_project") ||
+            !aigovernor::IsWorldAscensionPerk("ap_hive_worlds") ||
+            !aigovernor::IsWorldAscensionPerk("ap_machine_worlds") ||
+            aigovernor::IsWorldAscensionPerk("ap_technological_ascendancy") ||
+            aigovernor::TargetJobWorkforceLimit("soldier", 0, aigovernor::Personality::Balanced,
+                                                aigovernor::Runway::Normal, 35LL * 100000, -1,
+                                                400LL * 100000) != -1 ||
+            aigovernor::TargetJobWorkforceLimit("trader", 200LL * 100000, aigovernor::Personality::Balanced,
+                                                aigovernor::Runway::Normal, 35LL * 100000, -1,
+                                                600LL * 100000, true) != 400LL * 100000 ||
+            aigovernor::AdjustDesignationScore("col_research", 100000, pSci, aigovernor::Runway::Short) != 100000 ||
+            aigovernor::TargetJobWorkforceLimit("soldier", 0, aigovernor::Personality::Balanced,
+                                                aigovernor::Runway::Normal, 70LL * 100000, 1,
+                                                400LL * 100000) != 200LL * 100000 ||
+            aigovernor::TargetJobWorkforceLimit("soldier", 200LL * 100000, aigovernor::Personality::Balanced,
+                                                aigovernor::Runway::Normal, 70LL * 100000, 0,
+                                                400LL * 100000) != -1 ||
+            aigovernor::AdjustBuildingPlanWeight("building_stronghold", 800000, aigovernor::Personality::Balanced,
+                                                 35LL * 100000, -1) != 800000 ||
+            aigovernor::AdjustBuildingPlanWeight("building_stronghold", 800000, aigovernor::Personality::Balanced,
+                                                 70LL * 100000, 1) != 800000) {
+            printf("FAIL AI governor Phase 8-9 stability/naval-cap/runway economics\n");
+            return 1;
+        }
+    }
+    printf("located and tested the AI economic governor\n");
+    printf("located the planet automation gate and the country's colonies\n");
+    expect("planet automation", rva(automation.function), 0x6f6390);
+    expect("planet automation gate", rva(automation.gateJz), 0x6f63c4);
+    expect("country human ids", automation.humans, 0x314c);
+    expect("country colonies", automation.coloniesData, 0x2708);
+    expect("colony automation flag", automation.enabled, 0xf28);
     aiwarguard::Locations war;
     if (!aiwarguard::Locate(img, war, error)) {
         printf("FAIL AI war plan check: %s\n", error.c_str());
@@ -746,7 +1114,10 @@ int main(int argc, char** argv) {
     expect("war cancellation flag write", rva(war.refresh), 0x6c347c);
     expect("plan walk", rva(ai.planWalk), 0xbc36b0);
     expect("plan stop jump", rva(ai.planStopJump), 0xbc378f);
+    expect("plan item check call", rva(ai.planCheckCall), 0xbc3788);
+    expect("plan item check", rva(ai.planCheck), 0xbc3ce0);
     expect("plan continue", rva(ai.planContinue), 0xbc3c89);
+    expect("plan multi-build jump", rva(ai.planMultiBuildJump), 0xbc3c60);
     expect("colonizer idle count", rva(ai.colonizerIdle), 0xbb67ee);
     expect("colonizer ship count", ai.colonizerShipCount, 0x32c);
     expect("BuildStation", rva(ai.buildStation), 0xbbf870);

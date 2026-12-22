@@ -40,13 +40,17 @@ uint32_t __fastcall StartSaveHook(void* manager, const game::String* path, bool 
 
 void __fastcall LoadHook(void* state, void* file, const game::String* path) {
     char text[1024];
+    ResetFleetHistory();
     bool read = CopySavePath(path, text, sizeof(text));
     if (read)
         g_hubs.DispatchLoadSave(text); // before the load, which may already run script
     g_origLoad(state, file, path);
+    SeedFleetDates(static_cast<uint8_t*>(state), false);
 }
 
 void __fastcall NewGameHook(void* state) {
+    ResetFleetHistory();
+    SeedFleetDates(static_cast<uint8_t*>(state), true);
     g_hubs.DispatchNewGame(static_cast<uint8_t*>(state)); // before on_game_start runs
     g_origNewGame(state);
 }

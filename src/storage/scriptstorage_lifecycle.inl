@@ -107,7 +107,9 @@ void StoreSaveStarted(void* manager) {
         g_pendingStoreSaves.erase(manager);
         return;
     }
-    g_pendingStoreSaves.insert_or_assign(manager, PendingStoreSave{std::move(key), g_saveStore});
+    PendingStoreSave pending{std::move(key), g_saveStore};
+    CaptureFleetHistory(pending.snapshot);
+    g_pendingStoreSaves.insert_or_assign(manager, std::move(pending));
 }
 
 PendingStoreSave TakeStoreSave(void* manager, const game::String* path) {
@@ -189,6 +191,7 @@ void StoreLoading(const char* path) {
     } else if (g_saveStore.Count()) {
         Log(LogLevel::Info, "script_storage", "save store read for %s: %zu keys", key.c_str(), g_saveStore.Count());
     }
+    RestoreFleetHistory(g_saveStore);
     RestoreStarbaseTemplateJobs();
     RestoreEspionageRepeat();
 }

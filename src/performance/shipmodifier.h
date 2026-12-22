@@ -35,52 +35,58 @@ inline int LowestBit(unsigned mask) {
     return static_cast<int>(i);
 }
 
-// The scalar loop for the entries [i, n) not yet covered.
-inline void FinishScalar(const int32_t* types, int i, int n, int32_t a, int32_t b, Found& f) {
-    for (; i < n && (f.first < 0 || f.second < 0); ++i) {
+// Numeric fixes also query individual keys. For Pair=false the second index stays -1.
+template <bool Pair> inline void FinishScalar(const int32_t* types, int i, int n, int32_t a, int32_t b, Found& f) {
+    for (; i < n && (f.first < 0 || (Pair && f.second < 0)); ++i) {
         if (f.first < 0 && types[i] == a)
             f.first = i;
-        if (f.second < 0 && types[i] == b)
-            f.second = i;
+        if constexpr (Pair) {
+            if (f.second < 0 && types[i] == b)
+                f.second = i;
+        }
     }
 }
 
-inline Found FindSse2(const int32_t* types, int n, int32_t a, int32_t b) {
+template <bool Pair = true> inline Found FindSse2(const int32_t* types, int n, int32_t a, int32_t b) {
     Found f;
     const __m128i ka = _mm_set1_epi32(a), kb = _mm_set1_epi32(b);
     int i = 0;
-    for (; i + 4 <= n; i += 4) {
+    for (; i <= n - 4; i += 4) {
         __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(types + i));
         unsigned ma = static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(v, ka))));
-        unsigned mb = static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(v, kb))));
         if (ma && f.first < 0)
             f.first = i + LowestBit(ma);
-        if (mb && f.second < 0)
-            f.second = i + LowestBit(mb);
-        if (f.first >= 0 && f.second >= 0)
+        if constexpr (Pair) {
+            unsigned mb = static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(v, kb))));
+            if (mb && f.second < 0)
+                f.second = i + LowestBit(mb);
+        }
+        if (f.first >= 0 && (!Pair || f.second >= 0))
             return f;
     }
-    FinishScalar(types, i, n, a, b, f);
+    FinishScalar<Pair>(types, i, n, a, b, f);
     return f;
 }
 
 // Only called when the processor has AVX2 (checked once at install).
-inline Found FindAvx2(const int32_t* types, int n, int32_t a, int32_t b) {
+template <bool Pair = true> inline Found FindAvx2(const int32_t* types, int n, int32_t a, int32_t b) {
     Found f;
     const __m256i ka = _mm256_set1_epi32(a), kb = _mm256_set1_epi32(b);
     int i = 0;
-    for (; i + 8 <= n; i += 8) {
+    for (; i <= n - 8; i += 8) {
         __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(types + i));
         unsigned ma = static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, ka))));
-        unsigned mb = static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, kb))));
         if (ma && f.first < 0)
             f.first = i + LowestBit(ma);
-        if (mb && f.second < 0)
-            f.second = i + LowestBit(mb);
-        if (f.first >= 0 && f.second >= 0)
+        if constexpr (Pair) {
+            unsigned mb = static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, kb))));
+            if (mb && f.second < 0)
+                f.second = i + LowestBit(mb);
+        }
+        if (f.first >= 0 && (!Pair || f.second >= 0))
             return f;
     }
-    FinishScalar(types, i, n, a, b, f);
+    FinishScalar<Pair>(types, i, n, a, b, f);
     return f;
 }
 

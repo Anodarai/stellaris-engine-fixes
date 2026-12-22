@@ -113,11 +113,21 @@ void FleetStatsFault() {
         Log(LogLevel::Error, "fleet_stats", "invalid state or memory fault; off from next call");
 }
 
+bool ReadFleetHull(uint8_t* fleet, int64_t& current, int64_t& maximum) {
+    const auto& l = g_fleetStats;
+    auto calculate = [&](int64_t& a, int64_t& b) { return fleetstats::Hull(l, fleet, a, b); };
+    if (!shipreuse::planning || !shipreuse::hull.Active())
+        return calculate(current, maximum);
+    shipreuse::FleetKey key{reinterpret_cast<uintptr_t>(fleet), shipstats::Read<uintptr_t>(fleet, l.fleet.ships),
+                            shipstats::Read<uint32_t>(fleet, l.fleetId), shipstats::Read<int>(fleet, l.fleet.count)};
+    return shipreuse::Hull(key, current, maximum, calculate);
+}
+
 int64_t* FleetHullValue(uint8_t* fleet, int64_t* out, bool maximum) {
     if (!g_fleetStatsFailed.load()) {
         __try {
             int64_t a, b;
-            if (fleetstats::Hull(g_fleetStats, fleet, a, b)) {
+            if (ReadFleetHull(fleet, a, b)) {
                 *out = maximum ? b : a;
                 return out;
             }
@@ -580,6 +590,7 @@ int64_t* MaximumShipStat(int kind, int64_t* out, uint8_t* design, uint8_t* modif
                 return out;
         } __except (ShipNumericFault("ship_stats", kind, GetExceptionInformation(), design, tooltip)) {
         }
+        shipreuse::hull.enabled = false; // the maximum calculation is changing to the game's fallback
         if (!g_shipStatsFailed.exchange(true))
             Log(LogLevel::Error, "ship_stats", "memory/formatting fault; off from next call");
     }

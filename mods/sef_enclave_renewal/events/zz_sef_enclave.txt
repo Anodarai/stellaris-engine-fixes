@@ -1,0 +1,97 @@
+# Load after the vanilla bases used by the manual dialogs.
+namespace = sef_enclave
+
+country_event = {
+	id = sef_enclave.1
+	hide_window = yes
+	is_triggered_only = yes
+	trigger = { is_ai = no }
+	immediate = {
+		sef_observe_trade = { KEY = xur }
+		sef_observe_trade = { KEY = rig }
+		sef_observe_trade = { KEY = mut }
+	}
+}
+
+country_event = {
+	id = sef_enclave.315
+	base = leviathans.310
+	desc_clear = yes
+	desc = leviathans.315.desc
+	event_message_type = ENCLAVE_DIPLOMACY
+	auto_opens = no
+	notification_event_icon = "GFX_message_enclave_diplomatic_interactions"
+}
+
+country_event = {
+	id = sef_enclave.509
+	base = leviathans.507
+	desc_clear = yes
+	desc = leviathans.509.desc
+	event_message_type = ENCLAVE_DIPLOMACY
+	auto_opens = no
+	notification_event_icon = "GFX_message_enclave_diplomatic_interactions"
+}
+
+country_event = {
+	id = sef_enclave.150
+	base = leviathans.105
+	desc_clear = yes
+	option_clear = yes
+	title = leviathans.100.name
+	desc = leviathans.150.desc
+	option = {
+		name = leviathans.150.a
+		hidden_effect = { country_event = { id = leviathans.130 } }
+	}
+	option = {
+		name = leviathans.110.d
+		hidden_effect = { country_event = { id = leviathans.105 } }
+	}
+	option = {
+		name = leviathans.150.b
+		default_hide_option = yes
+	}
+}
+
+country_event = {
+	id = sef_enclave.151
+	base = leviathans.106
+	desc_clear = yes
+	option_clear = yes
+	title = leviathans.103.name
+	desc = leviathans.151.desc
+	option = {
+		name = leviathans.151.a
+		hidden_effect = { country_event = { id = leviathans.131 } }
+	}
+	option = {
+		name = leviathans.110.d
+		hidden_effect = { country_event = { id = leviathans.106 } }
+	}
+	option = {
+		name = leviathans.151.b
+		default_hide_option = yes
+	}
+}
+
+country_event = {
+	id = sef_enclave.152
+	base = leviathans.107
+	desc_clear = yes
+	option_clear = yes
+	title = leviathans.104.name
+	desc = leviathans.152.desc
+	option = {
+		name = leviathans.152.a
+		hidden_effect = { country_event = { id = leviathans.132 } }
+	}
+	option = {
+		name = leviathans.110.d
+		hidden_effect = { country_event = { id = leviathans.107 } }
+	}
+	option = {
+		name = leviathans.152.b
+		default_hide_option = yes
+	}
+}

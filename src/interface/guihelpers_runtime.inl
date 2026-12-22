@@ -169,6 +169,20 @@ void GuiButtonPlace(uint8_t* button, const starbasetemplates::PanelRect& rect) {
     Method<void (*)(uint8_t*, Point)>(button, guislots::Slot(kButtonMoveToSlot))(button, position);
 }
 
+// The button called `name` among the container window's own buttons, or nullptr.
+uint8_t* GuiWindowButton(uint8_t* window, std::string_view name) {
+    using namespace uinavigation;
+    auto* names = Field<game::String*>(window + 0x678, 8);
+    auto* buttons = Field<uint8_t**>(window + 0x660, 8);
+    const int count = Field<int>(window + 0x678, 0x14);
+    if (!names || !buttons || count < 0 || count > 4096 || count != Field<int>(window + 0x660, 0x14))
+        return nullptr;
+    for (int i = 0; i < count; ++i)
+        if (std::string_view(names[i].data(), names[i].size) == name)
+            return buttons[i];
+    return nullptr;
+}
+
 // Clones `type` (a standard button) into the container window `parent`, as the game's own
 // GUI loader does, and routes its clicks to `control`. An empty `rect` keeps the type's own
 // position, orientation and size. `name` must have static storage.

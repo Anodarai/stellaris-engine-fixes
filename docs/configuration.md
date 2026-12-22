@@ -309,7 +309,7 @@ With the supplied INI the AI, numeric and fleet automation settings are on, so t
 |---|---:|---|
 | `github_reporter` | `1` | With `sef-crash-reporter.exe` beside `winmm.dll`, offers to open a GitHub issue draft after the game writes its local crash files. You review and submit the issue yourself. `0` or a missing helper uses the game's own crash reporter. |
 
-Install the helper manually from the release ZIP when upgrading through the updater.
+The v0.4.5 updater installs the helper automatically when a release includes it. Replace an earlier `sef-updater.exe` with the v0.4.5 copy before updating. If the earlier updater already installed v0.4.5, copy the crash reporter from the ZIP as well.
 
 ## Updates — `[updates]`
 

@@ -11,8 +11,8 @@ correctly in a running campaign.
 - **Download:** the [latest release](https://github.com/Anodarai/stellaris-engine-fixes/releases/latest).
 - **Install:** close Stellaris and copy `winmm.dll`, `stellaris-engine-fixes.ini` and, for
   [automatic updates](docs/DETAILS.md#game-compatibility--updater), `sef-updater.exe` beside
-  `stellaris.exe` (Steam **Manage → Browse local files**). Copy `sef-crash-reporter.exe` from the ZIP
-  to enable crash reporting, including when upgrading through the updater.
+  `stellaris.exe` (Steam **Manage → Browse local files**). For a manual install, copy
+  `sef-crash-reporter.exe` from the ZIP to enable crash reporting.
 - **Uninstall:** delete `winmm.dll` and any installed SEF companion executables.
 - **Unsupported game build:** the DLL checks the SHA-256 of `stellaris.exe`. On a build it doesn't
   list, such as a newer game update, it installs nothing, shows a notice and the game runs unmodified.

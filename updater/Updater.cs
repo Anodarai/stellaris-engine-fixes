@@ -20,6 +20,7 @@ internal static class Updater
     private const string Repository = "Anodarai/stellaris-engine-fixes";
     private const string DllName = "winmm.dll";
     private const string IniName = "stellaris-engine-fixes.ini";
+    private const string CrashReporterName = "sef-crash-reporter.exe";
     private const int MaxPackage = 32 * 1024 * 1024;
     private const int MaxIni = 1024 * 1024;
     private const uint Topmost = 0x50000; // MB_TOPMOST | MB_SETFOREGROUND
@@ -429,10 +430,12 @@ internal static class Updater
         return true;
     }
 
-    private static byte[] PackageFile(ZipArchive zip, string name, int limit)
+    private static byte[] PackageFile(ZipArchive zip, string name, int limit, bool optional = false)
     {
         // Extract only the named root entries. Additional files in the archive are optional mods.
         var entry = zip.Entries.SingleOrDefault(item => item.FullName == name);
+        if (entry == null && optional)
+            return null;
         if (entry == null || entry.Length == 0 || entry.Length > limit)
             throw new InvalidDataException("Missing or invalid ZIP entry " + name + ".");
         using (var input = entry.Open())
@@ -494,7 +497,7 @@ internal static class Updater
 
     private static byte[] ReadOptionalFile(string path, int limit = MaxIni)
     {
-        // Use an actual open so a permissions failure cannot be mistaken for a missing INI.
+        // Use an actual open so a permissions failure cannot be mistaken for a missing file.
         try { return ReadFile(path, limit); }
         catch (FileNotFoundException) { return null; }
     }
@@ -506,26 +509,38 @@ internal static class Updater
         ReplaceFromSnapshot(path, before, after, limit, path + ".previous");
     }
 
-    private static void Install(string folder, byte[] dll, byte[] defaults)
+    private static void Rollback(string path, byte[] before, byte[] after, int limit)
+    {
+        if (before == null || before.SequenceEqual(after))
+            return;
+        // Roll back only if the installed file still matches what we wrote.
+        try { ReplaceFromSnapshot(path, after, before, limit, null); }
+        catch (Exception error) { Log(Path.GetFileName(path) + " rollback: " + error.Message); }
+    }
+
+    private static void Install(string folder, byte[] dll, byte[] defaults, byte[] crashReporter)
     {
         string iniPath = Path.Combine(folder, IniName);
         string dllPath = Path.Combine(folder, DllName);
+        string reporterPath = Path.Combine(folder, CrashReporterName);
         byte[] oldDll = ReadFile(dllPath, MaxPackage);
         byte[] oldIni = ReadOptionalFile(iniPath);
+        byte[] oldReporter = crashReporter == null ? null : ReadOptionalFile(reporterPath, MaxPackage);
         byte[] newIni = IniMerge.AddMissing(oldIni, defaults);
         WriteWithBackup(iniPath, oldIni, newIni);
+        bool dllInstalled = false;
         try
         {
             WriteWithBackup(dllPath, oldDll, dll, MaxPackage);
+            dllInstalled = true;
+            if (crashReporter != null)
+                WriteWithBackup(reporterPath, oldReporter, crashReporter, MaxPackage);
         }
         catch
         {
-            // Never roll back configuration the player edited after our merge.
-            if (oldIni != null && !oldIni.SequenceEqual(newIni))
-            {
-                try { ReplaceFromSnapshot(iniPath, newIni, oldIni, MaxIni, null); }
-                catch (Exception error) { Log("INI rollback: " + error.Message); }
-            }
+            if (dllInstalled)
+                Rollback(dllPath, oldDll, dll, MaxPackage);
+            Rollback(iniPath, oldIni, newIni, MaxIni);
             throw;
         }
     }
@@ -648,12 +663,13 @@ internal static class Updater
                         return;
 
                     accepted = true;
-                    byte[] dll, defaults;
+                    byte[] dll, defaults, crashReporter;
                     using (var bytes = new MemoryStream(DownloadAsset(client, zipAsset, MaxPackage)))
                     using (var zip = new ZipArchive(bytes))
                     {
                         dll = PackageFile(zip, DllName, MaxPackage);
                         defaults = PackageFile(zip, IniName, MaxIni);
+                        crashReporter = PackageFile(zip, CrashReporterName, MaxPackage, optional: true);
                     }
                     IniMerge.AddMissing(null, defaults); // Validate the packaged INI before prompting for restart.
                     if (!game.HasExited)
@@ -670,12 +686,12 @@ internal static class Updater
                         nativeUi.Dispose();
                     game.WaitForExit();
 
-                    // Keep the exe open without write/delete sharing until both replacements are complete.
+                    // Keep the exe open without write/delete sharing until installation is complete.
                     using (var exe = File.OpenRead(gameExe))
                     {
                         if (!Compatible(manifest, Hash(exe)))
                             throw new InvalidOperationException("Stellaris changed during restart. Check for updates again.");
-                        Install(Folder, dll, defaults);
+                        Install(Folder, dll, defaults, crashReporter);
                     }
                     Log("Installed " + release.tag_name + ".");
                     Prompt("Installed " + release.tag_name + ". You can start Stellaris again.", Info);
@@ -866,6 +882,20 @@ internal static class Updater
         Require(capturedLine1 == @"YESNO	Title	Line 1\nLine 2");
         Require(capturedLine2 == "OK\tTitle\tReady");
 
+        var reporter = Encoding.ASCII.GetBytes("crash reporter");
+        using (var package = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(package, ZipArchiveMode.Create, leaveOpen: true))
+            using (var entry = zip.CreateEntry(CrashReporterName).Open())
+                entry.Write(reporter, 0, reporter.Length);
+            package.Position = 0;
+            using (var zip = new ZipArchive(package))
+            {
+                Require(PackageFile(zip, CrashReporterName, MaxPackage, optional: true).SequenceEqual(reporter));
+                Require(PackageFile(zip, "missing.exe", MaxPackage, optional: true) == null);
+            }
+        }
+
         const string fixtureDll = "previous DLL";
         string scratch = Path.Combine(Path.GetTempPath(), "sef-updater-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
@@ -873,22 +903,42 @@ internal static class Updater
         {
             string targetDll = Path.Combine(scratch, DllName);
             string targetIni = Path.Combine(scratch, IniName);
+            string targetReporter = Path.Combine(scratch, CrashReporterName);
             File.WriteAllText(targetDll, fixtureDll);
             File.WriteAllBytes(targetIni, before);
             var nextDll = Encoding.ASCII.GetBytes("new DLL");
-            // An open DLL without delete sharing exercises rollback on the last replacement.
+            // An open DLL without delete sharing prevents installation after the INI merge.
             using (File.OpenRead(targetDll))
             {
                 bool refused = false;
-                try { Install(scratch, nextDll, defaults); }
+                try { Install(scratch, nextDll, defaults, reporter); }
                 catch (IOException) { refused = true; }
-                Require(refused && File.ReadAllBytes(targetIni).SequenceEqual(before));
+                Require(refused && File.ReadAllBytes(targetIni).SequenceEqual(before) && !File.Exists(targetReporter));
             }
-            Install(scratch, nextDll, defaults);
+            Install(scratch, nextDll, defaults, reporter);
             Require(File.ReadAllText(targetDll + ".previous") == fixtureDll);
             Require(File.ReadAllBytes(targetDll).SequenceEqual(nextDll));
             Require(File.ReadAllBytes(targetIni + ".previous").SequenceEqual(before));
             Require(File.ReadAllBytes(targetIni).SequenceEqual(merged));
+            Require(File.ReadAllBytes(targetReporter).SequenceEqual(reporter));
+
+            var laterDll = Encoding.ASCII.GetBytes("later DLL");
+            var laterReporter = Encoding.ASCII.GetBytes("later crash reporter");
+            var laterDefaults = Encoding.UTF8.GetBytes("[crash_reporting]\ngithub_reporter=1\n");
+            using (File.OpenRead(targetReporter))
+            {
+                bool refused = false;
+                try { Install(scratch, laterDll, laterDefaults, laterReporter); }
+                catch (IOException) { refused = true; }
+                Require(refused && File.ReadAllBytes(targetReporter).SequenceEqual(reporter));
+                Require(File.ReadAllBytes(targetDll).SequenceEqual(nextDll));
+                Require(File.ReadAllBytes(targetIni).SequenceEqual(merged));
+            }
+            Install(scratch, laterDll, laterDefaults, null);
+            Require(File.ReadAllBytes(targetReporter).SequenceEqual(reporter));
+            Install(scratch, laterDll, laterDefaults, laterReporter);
+            Require(File.ReadAllBytes(targetReporter).SequenceEqual(laterReporter));
+            Require(File.ReadAllBytes(targetReporter + ".previous").SequenceEqual(reporter));
         }
         finally
         {

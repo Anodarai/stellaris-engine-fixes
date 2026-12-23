@@ -1,9 +1,8 @@
-// [numeric_fixes] script_math_remainder=1: `@[ x % 0 ]` in inline script math answers 0 instead of
+// [bugfixes] script_math_remainder=1: `@[ x % 0 ]` in inline script math answers 0 instead of
 // crashing the game while it loads (scriptmath.h has the code and the stub).
 //
 // It only changes what happens where the game would otherwise crash, but the value it gives can reach
-// the game's databases, so like the other [numeric_fixes] keys it is opt-in and, when on, part of the
-// multiplayer checksum. Each remainder by zero is counted; the count is logged (as a warning, in a
+// the game's databases, so when on it is part of the multiplayer checksum. Each remainder by zero is counted; the count is logged (as a warning, in a
 // release build too) within 30 seconds of the first one, so a modder can find the script.
 
 volatile int64_t g_scriptMathZero = 0;
@@ -12,7 +11,7 @@ bool g_scriptMathInstalled = false;
 uint8_t* g_scriptMathAt = nullptr; // the patched remainder, once installed
 
 void InstallScriptMath(HMODULE self, const locate::Image& img) {
-    if (!NumericFix(self, "script_math_remainder", "script_math"))
+    if (!BugFix(self, "script_math_remainder", "script_math", "numeric_fixes"))
         return;
     std::string error;
     uint8_t* at = scriptmath::LocateRemainder(img, error);

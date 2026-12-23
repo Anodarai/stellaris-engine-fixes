@@ -69,6 +69,22 @@ int main(int argc, char** argv) {
     mpchecksum::AddScriptStorage(true, false, storage);
     Check(mpchecksum::Fingerprint(storage).empty(), "disabled multiplayer storage does not change the checksum");
     mpchecksum::AddScriptStorage(true, true, storage);
+    std::vector<mpchecksum::Setting> fixes;
+    mpchecksum::AddBugfix("script_math_remainder", false, fixes);
+    Check(mpchecksum::Fingerprint(fixes).empty(), "no bug fix installed, no text");
+    mpchecksum::AddBugfix("total_war_shared_occupation", true, fixes);
+    mpchecksum::AddBugfix("script_math_remainder", true, fixes);
+    Check(mpchecksum::Fingerprint(fixes) ==
+              "sef-rules-1;bugfixes.script_math_remainder=1;bugfixes.total_war_shared_occupation=1",
+          "installed bug fixes are listed");
+    // Players with the key in the old and in the new section must still match.
+    Check(FP("script_math_remainder=1\0remove_all_districts_guard=1\0", "").empty(),
+          "a moved setting's old line does not count twice");
+    std::vector<mpchecksum::Setting> quotas;
+    mpchecksum::AddEmpireQuotas(false, quotas);
+    Check(mpchecksum::Fingerprint(quotas).empty(), "no quotas in multiplayer, no marker");
+    mpchecksum::AddEmpireQuotas(true, quotas);
+    Check(mpchecksum::Fingerprint(quotas) == "sef-rules-1;empire_quotas.multiplayer=1", "the quotas' marker");
     Check(mpchecksum::Fingerprint(storage) == "sef-rules-1;script_storage.multiplayer=2",
           "enabled multiplayer storage changes the checksum, naming the storage protocol");
     // The previous DLL wrote "=1" (snapshot taken in StartSend, no resync ids): it must not match.

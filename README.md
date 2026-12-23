@@ -4,9 +4,9 @@ A native `winmm.dll` proxy for **Stellaris on Windows (Steam and GOG 4.5.2–4.6
 optimizations, interface additions, AI and numeric overflow fixes, fleet automation options and
 opt-in gameplay tweaks. It changes the running game in memory; `stellaris.exe` on disk is untouched.
 
-**Multiplayer has not been tested at all, and everything else has had limited testing.** Offline
-checks locate every feature in each supported build; they don't prove that every feature behaves
-correctly in a running campaign.
+Offline checks cover the supported Windows builds. In-game testing covered selected features.
+The Empire Quotas lobby was tested as host on Steam 4.6.2. Synchronization with a second player
+and multiplayer campaigns remain unverified.
 
 - **Download:** the [latest release](https://github.com/Anodarai/stellaris-engine-fixes/releases/latest).
 - **Install:** close Stellaris and copy `winmm.dll`, `stellaris-engine-fixes.ini` and, for
@@ -28,9 +28,12 @@ Features marked **NEW** were added in **v0.4.5**. See the [v0.4.5 release notes]
 
 ## Interface (`[interface]`, on by default)
 
-- **Military fleet sorting** (`fleet_sort`, **NEW**) — Click the outliner header's **Name / Date / Game**
-  button to sort by natural name, oldest recorded creation date, or the game's order. Megastructures
-  keep natural name sorting. ([configuration](docs/configuration.md#interface--interface))
+- **Reorder Fleets** (`fleet_sort`, **NEW**) — Open the panel from the Overview or Ships outliner
+  header. Choose **Name**, **Oldest first**, or **Game order** to refresh the list immediately, including
+  while paused. Megastructures keep natural name sorting. ([details](docs/DETAILS.md#fleet-sorting))
+- **Species search and faster scrolling** (**NEW**) — Search species and subspecies by name, keep your
+  scroll position when reopening the list, and reduce refresh and layout work in large lists.
+  (`species_search`, `species_keep_scroll`, `species_fast_list`)
 - **Wars in the outliner** (`outliner_wars`) — A live Wars group showing war exhaustion,
   active and recent battles, incoming enemy fleets, invasions, occupations and unheld claims, plus a
   Hostile block for pirates, monsters and crises. ([more](docs/DETAILS.md#wars-in-the-outliner))
@@ -123,12 +126,18 @@ values are unchanged; results differ only where the game's own arithmetic overfl
   `income_target_arithmetic`.
 - **Fleets, diplomacy & display:** `fleet_power_arithmetic`, `fleet_stat_arithmetic`,
   `diplomatic_weight_arithmetic`, `fixed_point_conversion`, `military_power_display`.
-- **Script math** (`script_math_remainder`) — `@[ x % 0 ]` gives `0` instead of crashing
-  the game while it loads.
-- **Empty colonies** (`remove_all_districts_guard`, **NEW**) — Prevents a crash when the
-  `remove_all_districts` script effect runs on a colony with no districts.
 - **Extreme ship regeneration** (`ship_regen_overflow`, **NEW**, off by default) — Prevents an
   overflowing repair or regeneration from dropping hull, armor or shields to one hit point.
+
+---
+
+## Bug fixes (`[bugfixes]`, on by default) **NEW**
+
+- **Planetary job limits** (`keep_job_limits_on_load`) — Jobs you disabled stay disabled after loading.
+- **Shared total war occupations** (`total_war_shared_occupation`) — Resolves enemy planets left behind
+  when allies or subjects split the occupation of a system.
+- **Script guards** (`script_math_remainder`, `remove_all_districts_guard`) — Handles remainder by zero
+  and running the remove-all-districts effect on an empty colony.
 
 ---
 
@@ -156,9 +165,10 @@ Adds toggles to the game's fleet automation settings. They start unchecked on ea
   achieved, which also skips their daily checks.
 - **Modifier cascade gate** (`[gameplay] modifier_cascade_gate`) — Skips cascading
   country and relay modifier updates to children when the rebuilt parent is unchanged.
-- **Empire quotas** (`[empire_quotas]`, **NEW**, 4.6.2) — Set minimums, maximums or percentages
-  for randomly generated empires by ethics, authority, civics, origin, species class or nomad status.
-  [Rule syntax](docs/configuration.md#empire-quotas--empire_quotas)
+- **Empire Quotas** (`[empire_quotas]`, **NEW**, 4.6.2) — Use the galaxy setup tab to set minimums,
+  maximums or percentages for randomly generated empires by ethics, authority, civics, origin, species
+  class or nomad status. In a supported multiplayer lobby the host edits the quotas.
+  [Setup and rule syntax](docs/configuration.md#empire-quotas--empire_quotas)
 - **Spawned systems** (`[galaxy] spawn_lane_clearance`, `fast_hyperlane_distances`) — Hyperlanes of
   systems created by `spawn_system` cross no other lane; the distance table is updated instead of
   rebuilt.
@@ -182,9 +192,11 @@ whether to submit the issue. [Configuration](docs/configuration.md#crash-reporti
 The release ZIP's `mods` folder holds normal Stellaris mods. Copy a folder into
 `Documents\Paradox Interactive\Stellaris\mod\` and enable it in the launcher playset; copy it again
 after updating the DLL. The [mod list](docs/DETAILS.md#optional-launcher-mods) includes two new
-entries (**NEW**). **Enclave Auto-Renewal** renews existing Curator, Artisan and strategic resource deals at
-the current price on 4.6 with Leviathans. **SEF AI Economy** is an experimental gameplay mod for
-AI economic planning and colony automation.
+entries (**NEW**). **Stellaris Gameplay Fixes** bundles End Hunker Down, AI expansion into enclosed
+systems, and the Absolute Xenophile council refresh in a mod that works without the DLL.
+**Enclave Auto-Renewal** renews existing Curator, Artisan and strategic resource deals on 4.6 with
+Leviathans. **SEF AI Economy** is an experimental gameplay mod for AI economic planning and colony
+automation.
 
 ## Building
 

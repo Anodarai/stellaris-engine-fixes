@@ -1,0 +1,39 @@
+# Replaces the decision of the same key in 13_cosmic_storms_decisions.txt (4.6.2); the last definition read wins.
+# The game also required has_storm_resistant_production_building here, so a planet that lost the building, or was
+# taken from a Storm Chasers empire, kept the permanent modifier with no way to remove it.
+# The auto_hunker_down edict removes the modifier through this decision too.
+decision_stop_hunker_down = {
+	owned_planets_only = yes
+	sound = event_administrative_work
+	icon = decision_exploding_planet
+
+	enactment_time = 0
+
+	potential = {
+		has_modifier = storm_hunkered_down_modifier
+	}
+
+	allow = {
+		has_modifier = storm_hunkered_down_modifier
+	}
+
+	effect = {
+		custom_tooltip = storm_hunkered_down_modifier_disabled_tt
+		hidden_effect = {
+			remove_modifier = storm_hunkered_down_modifier
+		}
+	}
+
+	ai_weight = {
+		weight = 0
+
+		modifier = {
+			add = 20
+			solar_system? = {
+				NOT = {
+					has_star_flag = storm_system
+				}
+			}
+		}
+	}
+}

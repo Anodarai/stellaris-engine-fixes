@@ -28,18 +28,14 @@ country_event = {
 	immediate = {
 		clear_variable = sef_axeno_council
 		if = {
-			limit = {
-				has_ethic = ethic_absolute_xenophile
-			}
+			limit = { has_modifier = absolute_xenophile_councilor_skill }
+			remove_modifier = absolute_xenophile_councilor_skill
+		}
+		if = {
+			limit = { has_ethic = ethic_absolute_xenophile }
 			add_modifier = {
 				modifier = absolute_xenophile_councilor_skill
 				mult = value:species_on_council
-			}
-		}
-		else = {
-			if = {
-				limit = { has_modifier = absolute_xenophile_councilor_skill }
-				remove_modifier = absolute_xenophile_councilor_skill
 			}
 		}
 	}

@@ -38,10 +38,8 @@ void(__fastcall* g_origSessionInit)(void*, void*, int, int) = nullptr;
 enum class MpRole { Single, Host, Client };
 
 // The session commands go to, as the game finds it (the idler's application's AccessSession);
-// null without one. No C++ objects here, for __try.
-uint8_t* MpSession() {
-    if (!g_mpStoreOn)
-        return nullptr;
+// null without one. Needs g_mpStore's locations only. No C++ objects here, for __try.
+uint8_t* MpAnySession() {
     __try {
         uint8_t* idler = *g_mpStore.idler;
         if (!idler)
@@ -55,6 +53,8 @@ uint8_t* MpSession() {
         return nullptr;
     }
 }
+
+uint8_t* MpSession() { return g_mpStoreOn ? MpAnySession() : nullptr; }
 
 bool MpReadSession(const uint8_t* session, bool* host, int* type) {
     *host = false;

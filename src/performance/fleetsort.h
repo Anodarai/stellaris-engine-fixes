@@ -19,14 +19,6 @@ inline Mode Parse(std::string_view text) {
     return text == "date" ? Mode::Date : text == "vanilla" ? Mode::Vanilla : Mode::Name;
 }
 
-inline Mode Next(Mode mode) {
-    return mode == Mode::Name ? Mode::Date : mode == Mode::Date ? Mode::Vanilla : Mode::Name;
-}
-
-inline const char* Label(Mode mode) {
-    return mode == Mode::Name ? "Name" : mode == Mode::Date ? "Date" : "Game";
-}
-
 struct Key {
     std::string name;
     int32_t created = INT32_MAX;

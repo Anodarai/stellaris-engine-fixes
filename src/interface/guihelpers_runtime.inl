@@ -186,6 +186,38 @@ uint8_t* GuiWindowButton(uint8_t* window, std::string_view name) {
 // Clones `type` (a standard button) into the container window `parent`, as the game's own
 // GUI loader does, and routes its clicks to `control`. An empty `rect` keeps the type's own
 // position, orientation and size. `name` must have static storage.
+// CButtonStandard's constructor makes the text object only for a type that names a font; a button of
+// another type stays blank whatever SetText gets. This lends such a type (CButtonType::_Font) the
+// font name of `from` while buttons are made of it.
+class GuiLendFont {
+  public:
+    GuiLendFont(uint8_t* type, const uint8_t* from) {
+        if (!type || !from || type == from)
+            return;
+        const auto& own = *reinterpret_cast<const game::String*>(type + kFont);
+        const auto& lent = *reinterpret_cast<const game::String*>(from + kFont);
+        if (own.size != 0 || own.cap != 0xF || lent.size == 0 || lent.size > 63 || lent.cap < lent.size || lent.cap > 255)
+            return;
+        for (size_t i = 0; i < lent.size; ++i)
+            if (lent.data()[i] <= ' ' || lent.data()[i] > '~')
+                return;
+        type_ = type;
+        memcpy(saved_, type + kFont, sizeof(saved_));
+        memcpy(type + kFont, from + kFont, sizeof(saved_)); // only read meanwhile
+    }
+    ~GuiLendFont() {
+        if (type_)
+            memcpy(type_ + kFont, saved_, sizeof(saved_));
+    }
+    GuiLendFont(const GuiLendFont&) = delete;
+    GuiLendFont& operator=(const GuiLendFont&) = delete;
+
+  private:
+    static constexpr size_t kFont = 0x1d0;
+    uint8_t* type_ = nullptr;
+    uint8_t saved_[sizeof(game::String)];
+};
+
 uint8_t* GuiCreateButton(uint8_t* type, uint8_t* parent, uinavigation::Point window,
                          const starbasetemplates::PanelRect& rect, const char* name, const char* label,
                          GuiControl& control, uint8_t* view, uint8_t* root, int action, uint8_t* beside = nullptr,

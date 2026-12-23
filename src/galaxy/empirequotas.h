@@ -417,6 +417,35 @@ inline Plan MakePlan(int slots, const std::vector<Rule>& rules, uint64_t seed, c
     return plan;
 }
 
+// Keeps a slot's species class to what its other parts allow, unless its rule names a class. The game's
+// MACHINE class can't be a hive mind, and without The Machine Age it is always a machine intelligence;
+// a machine intelligence needs it.
+inline void FitClass(SlotPlan& s, bool machineAge) {
+    static const std::string machine = "MACHINE", intelligence = "auth_machine_intelligence", hive = "auth_hive_mind",
+                             gestalt = "ethic_gestalt_consciousness";
+    if (!s.fill[kSpeciesClass].empty())
+        return;
+    auto starts = [](const std::string& key, const char* with) { return key.rfind(with, 0) == 0; };
+    bool needs = Has(s.fill[kAuthority], intelligence), forbids = Has(s.fill[kAuthority], hive);
+    bool ordinary = Has(s.none[kAuthority], intelligence) || Has(s.none[kEthics], gestalt) ||
+                    (!s.fill[kAuthority].empty() && !needs);
+    for (const std::string& k : s.fill[kEthics])
+        ordinary |= k != gestalt;
+    for (const std::string& k : s.fill[kCivics]) {
+        const bool own = starts(k, "civic_machine_") || starts(k, "civic_individual_machine_");
+        needs |= own;
+        forbids |= starts(k, "civic_hive_");
+        ordinary |= !own;
+    }
+    forbids |= ordinary && !machineAge && !needs;
+    if (Has(s.none[kSpeciesClass], machine))
+        return;
+    if (forbids)
+        s.none[kSpeciesClass].push_back(machine);
+    else if (needs)
+        s.fill[kSpeciesClass].push_back(machine);
+}
+
 // Picks the species class for a slot: its own (the game's choice) when the plan allows it, else one of
 // the plan's (already chosen into fill), else one of `candidates` (the classes the game gave other empires)
 // that the plan allows. Empty when none is allowed.

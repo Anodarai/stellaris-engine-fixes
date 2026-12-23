@@ -142,7 +142,8 @@ uint8_t* DesignStandardButton(uint8_t* type) {
 }
 
 // The content mod's button type for each role (`fromMod`), else a vanilla one, else nullptr.
-void DesignLoadSkin(uint8_t* gui, uint8_t* (&types)[kDesignRoles], bool (&fromMod)[kDesignRoles]) {
+void DesignLoadSkin(uint8_t* gui, uint8_t* (&types)[kDesignRoles], bool (&fromMod)[kDesignRoles],
+                    const char* component = "ship_design_library") {
     using namespace uinavigation;
     auto* window = gui ? GuiType(gui + 0x110, kDesignSkinWindow) : nullptr;
     int mod = 0, builtIn = 0;
@@ -159,7 +160,7 @@ void DesignLoadSkin(uint8_t* gui, uint8_t* (&types)[kDesignRoles], bool (&fromMo
         builtIn += type && !fromMod[role];
         types[role] = type;
     }
-    Log(LogLevel::Info, "ship_design_library", "panel look: %d of %d button types from the content mod%s, %d vanilla",
+    Log(LogLevel::Info, component, "panel look: %d of %d button types from the content mod%s, %d vanilla",
         mod, static_cast<int>(kDesignRoles), window ? "" : " (not loaded)", builtIn);
 }
 
@@ -272,6 +273,7 @@ void AddShipDesignControlsImpl(uint8_t* view, bool reloaded) {
         // The mod's toggle stays where its type says; read back where that is.
         const bool own = i == sdl::kToggle && fromMod[kDesignToggle];
         const auto rect = own ? sdl::Rect{0, 0, 0, 0} : sdl::Layout(i, p.geometry, p.geometry.rows);
+        const GuiLendFont font(type, skin[kDesignAction] ? skin[kDesignAction] : basic); // rows, labels
         auto* button = GuiCreateButton(type, root, size, {rect.x, rect.y, rect.w, rect.h}, names[i],
                                        i < sdl::kRow0 ? labels[i] : "", g_designControls[i], view, root, i, nullptr, 0,
                                        kDesignObserver);

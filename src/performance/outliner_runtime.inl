@@ -54,7 +54,6 @@ fleetsort::Mode g_fleetDefault = fleetsort::Mode::Name;
 fleetsort::Mode g_fleetMode = fleetsort::Mode::Name;
 fleetsort::Mode g_fleetPassMode = fleetsort::Mode::Name;
 int32_t FleetCreationDate(uint32_t id, uint8_t* fleet);
-void UpdateFleetSortButton(uint8_t* group);
 
 // A game read faulted: fall back to the original order for good. Takes effect at the next
 // update, since switching comparators mid-sort would break the sort's ordering guarantees
@@ -129,8 +128,6 @@ int __fastcall FleetGroupUpdateHook(void* group, bool countOnly) {
     g_fleetPassIds.clear();
     uint64_t comparesBefore = g_fleetCompares;
     LONGLONG t0 = devstats::Ticks();
-    if (!g_fleetFailed)
-        UpdateFleetSortButton(static_cast<uint8_t*>(group));
     g_fleetPassMode = g_fleetMode;
     g_inFleetPass = !g_fleetFailed && g_fleetPassMode != fleetsort::Mode::Vanilla;
     int result = g_origFleetUpdate(group, countOnly);

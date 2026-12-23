@@ -1,10 +1,10 @@
-// [numeric_fixes] remove_all_districts_guard=1: `remove_all_districts = yes` on a colony with no
+// [bugfixes] remove_all_districts_guard=1: `remove_all_districts = yes` on a colony with no
 // districts no longer reads element 0 of the empty array (an access violation when it never held any)
 // nor writes the shared null district; EnsurePopJobsAreUpToDate still runs (districtguard.h has the
 // code and the stub).
 //
-// It only changes what happens where the game would crash or write the null district, but like the
-// other [numeric_fixes] keys it is opt-in and, when on, part of the multiplayer checksum. Each guarded
+// It only changes what happens where the game would crash or write the null district, but is
+// part of the multiplayer checksum when on. Each guarded
 // call is counted and logged as a warning (in a release build too), so a modder can find the script.
 
 volatile int64_t g_districtGuardEmpty = 0;
@@ -13,7 +13,7 @@ bool g_districtGuardInstalled = false;
 uint8_t* g_districtGuardAt = nullptr; // the patched read, once installed
 
 void InstallDistrictGuard(HMODULE self, const locate::Image& img) {
-    if (!NumericFix(self, "remove_all_districts_guard", "districts"))
+    if (!BugFix(self, "remove_all_districts_guard", "districts", "numeric_fixes"))
         return;
     std::string error;
     districtguard::Location loc;

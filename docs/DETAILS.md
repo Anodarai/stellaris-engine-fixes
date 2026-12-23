@@ -21,6 +21,12 @@ Settings live in `stellaris-engine-fixes.ini` beside `winmm.dll`; edit it while 
 
 ## Interface Details
 
+### Fleet sorting
+
+Open **Reorder Fleets** to the left of **Reorder Colonies** on Overview, or next to Outliner Settings
+on Ships. Both tabs use the same order. Selections take effect while paused. With script storage
+enabled, the chosen order and the recorded fleet dates follow each save.
+
 ### Wars in the Outliner
 
 Adds a **Wars** group to the outliner's Overview tab (display-only, refreshes once per second, safe in multiplayer). Each war block shows exhaustion, active battles, enemy fleets in or heading to your territory, planets being invaded/bombarded, occupied systems/planets, unheld claims, and recent battles. Non-war enemies (pirates, fauna, crises) appear in a **Hostile** block. Click a war title to collapse/expand, or any row to focus the camera.
@@ -40,6 +46,10 @@ New toggles in the fleet automation settings (Stellaris 4.6.0+, stored in the fl
 - **`army=1`:** Adds **Automate** to army transports to reclaim owned planets or invade enemy planets using the game's invasion check, plus **Split between planets** to split across multiple target planets in a system and re-merge when done.
 
 ## Gameplay Options
+
+On 4.6.2, the **Empire Quotas** tab on the galaxy setup screen can set minimums, maximums or
+percentages for randomly generated empires. See [the configuration reference](configuration.md#empire-quotas--empire_quotas)
+for lobby availability and INI rule syntax.
 
 - **Stockpile decay** (`stockpile_decay=1`, `stockpile_decay_strength=100`): Lets income, trades, and events exceed stockpile caps; the excess decays daily and clears by the 30th of the month. Larger excesses decay faster; strength `0` decays linearly. Nothing is written to saves; turning it off re-clamps on the next stockpile change.
 - **Multiplicative modifiers** (`multiplicative_modifiers=1`, `multiplicative_modifier_keys`): Listed keys (default `*empire_size*_mult, *_upkeep_mult`, `*` wildcard) combine sources as `(1+total)(1+value)-1` instead of adding, preventing stacked reductions from reaching −100%.
@@ -61,6 +71,8 @@ Copy any folder from `mods/` into `Documents\Paradox Interactive\Stellaris\mod\`
 - **`sef_ai_expansion`** — Raises the AI's priority for claiming empty dead-end systems inside its own territory. A defines mod; works without the DLL.
 - **`sef_xenophile_council_refresh`** — Absolute Xenophile empires re-add their council modifier only when the council's species count changes, instead of on every leader assignment (a measurable share of late-game modifier recomputation). Same multipliers as vanilla; works without the DLL.
 
+- **`sef_gameplay_fixes`** — Bundles the standalone Hunker Down, AI expansion, and Absolute Xenophile council fixes into one launcher mod. Copy both its folder and `sef_gameplay_fixes.mod`. Disable the individual copies if you enable the bundle. [Installation and compatibility](../mods/sef_gameplay_fixes/README.md)
+- **`sef_hunker_down_fix`** — Brings back **End Hunker Down** on colonies that lost their storm shelter. Works without the DLL.
 - **`sef_enclave_renewal`** — Renews supported enclave deals you already purchased on Stellaris 4.6 with Leviathans. Copy both the folder and the `sef_enclave_renewal.mod` file. See [Enclave Auto-Renewal](../mods/sef_enclave_renewal/README.md) for spending, notifications and compatibility.
 - **`sef_ai_economy`** — Experimental gameplay mod that changes AI economic plans, colony automation and investment choices.
 

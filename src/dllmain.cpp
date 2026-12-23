@@ -8,8 +8,7 @@
 //                    tick pacing and the console command sef_bench (bench_runtime.inl)
 //   [ai_fixes]       gameplay fixes for the country AI (aifixes_runtime.inl, re/ai.md)
 //   [numeric_fixes]  wide arithmetic for huge numbers (numericfixes_runtime.inl and the economy/,
-//                    fleets/ and diplomacy/ parts it includes; scriptmath_runtime.inl for `%` by zero,
-//                    districtguard_runtime.inl for remove_all_districts on a colony without districts,
+//                    fleets/ and diplomacy/ parts it includes;
 //                    fleets/shipregen_runtime.inl for hit-point additions past the fixed-point range)
 //   [interface]      trade amounts, the planet queue shortcut, Contacts, view navigation, text selection
 //                    (interface_runtime.inl, interface_navigation.inl); starbase templates, the
@@ -23,6 +22,10 @@
 //   [gameplay]       opt-in changes to how the game plays: empire focus off (empirefocus_runtime.inl),
 //                    multiplying modifiers (modifiercurve_runtime.inl), stockpiles above their cap
 //                    that decay (stockpiledecay_runtime.inl)
+//   [bugfixes]       fixes for the game's own bugs, on by default: job limits kept over a load
+//                    (joblimits_runtime.inl), total war annexations with allies (totalwar_runtime.inl),
+//                    `%` by zero in script math (scriptmath_runtime.inl), remove_all_districts on a
+//                    colony without districts (districtguard_runtime.inl)
 //   [achievements]   achievements with a modified checksum (achievements_runtime.inl)
 //   [fleet_automation] new toggles in the fleet automation settings: science ships' anomaly order and
 //                    dangerous dig sites, military fleets' automation (fleetautomation_runtime.inl)
@@ -72,6 +75,7 @@
 #include "galaxy/hyperlanedistances.h"
 #include "galaxy/spawnsystem_patterns.h"
 #include "galaxy/empirequotas.h"
+#include "galaxy/empirequotas_editor.h"
 #include "galaxy/empirequotas_patterns.h"
 #include "gameplay/achievements_patterns.h"
 #include "gameplay/empirefocus_patterns.h"
@@ -81,6 +85,10 @@
 #include "gameplay/modifiercascade_patterns.h"
 #include "gameplay/stockpiledecay.h"
 #include "gameplay/stockpiledecay_patterns.h"
+#include "gameplay/joblimits.h"
+#include "gameplay/joblimits_patterns.h"
+#include "gameplay/totalwar.h"
+#include "gameplay/totalwar_patterns.h"
 #include "core/devstats.h"
 #include "core/ini.h"
 #include "ai/ai_patterns.h"
@@ -92,6 +100,8 @@
 #include "storage/mpchecksum.h"
 #include "storage/mpstore.h"
 #include "performance/fleetsort.h"
+#include "interface/specieslist/specieslist.h"
+#include "interface/specieslist/specieslist_patterns.h"
 #include "performance/outliner_patterns.h"
 #include "performance/pathcache.h"
 #include "performance/saveformat.h"
@@ -553,6 +563,15 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
     return false;
 }
 
+// Whether a fix of [bugfixes] is on: by default, unless there is no ini at all. `oldSection` is where
+// the key was before; its value there counts while [bugfixes] has none.
+bool BugFix(HMODULE self, const char* key, const char* component, const char* oldSection = nullptr) {
+    bool fallback = IniFile(self).Exists();
+    if (fallback && oldSection)
+        fallback = IniOn(self, oldSection, key, true);
+    return IniOnLogged(self, "bugfixes", key, fallback, component);
+}
+
 // The outliner: fleets and megastructures sorted by name.
 #include "performance/outliner_runtime.inl"
 
@@ -590,6 +609,7 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 #include "galaxy/hyperlanedistances_runtime.inl"
 // [empire_quotas]: rules for a new galaxy's random empires (re/empire_quotas.md).
 #include "galaxy/empirequotas_runtime.inl"
+#include "galaxy/empirequotas_mp.inl"
 // [gameplay] disable_empire_focus: focus cards are never achieved.
 #include "gameplay/empirefocus_runtime.inl"
 // [gameplay] multiplicative_modifiers: listed modifier keys multiply their sources.
@@ -604,6 +624,10 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 #include "performance/rebuildcauses_runtime.inl"
 // [gameplay] stockpile_decay: stockpiles above their cap, decaying by the month's end.
 #include "gameplay/stockpiledecay_runtime.inl"
+// [bugfixes] keep_job_limits_on_load: work switched off stays off when a save is loaded.
+#include "gameplay/joblimits_runtime.inl"
+// [bugfixes] total_war_shared_occupation: planets allies occupied together are taken in a total war.
+#include "gameplay/totalwar_runtime.inl"
 // [achievements] allow_modded: achievements with a modified checksum.
 #include "gameplay/achievements_runtime.inl"
 
@@ -618,6 +642,8 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 // Shared native GUI button and text-dialog helpers for the starbase and ship designer features.
 #include "interface/guihelpers_runtime.inl"
 #include "interface/fleetsort_runtime.inl"
+// The species view: search, kept scroll position, fewer refreshes (re/species_list.md).
+#include "interface/specieslist/specieslist_runtime.inl"
 
 // Starbase templates, auto-upgrade and the shipyard checkbox (re/starbase_templates.md), then
 // the ship design library (re/ship_design_library.md).
@@ -632,6 +658,8 @@ bool IniOnLogged(HMODULE self, const char* section, const char* key, bool fallba
 
 // New toggles in the fleet automation settings (re/fleet_automation.md).
 #include "automation/fleetautomation_runtime.inl"
+// The galaxy setup screen's "Empire Quotas" tab.
+#include "galaxy/empirequotas_tab.inl"
 
 #include "interface/starbase/starbasetemplates_install.inl"
 
@@ -674,6 +702,7 @@ void MaybeLogSummary() {
     LogStartupLookupStats();
     LogScriptReaderStats();
     LogGuiCacheStats();
+    LogSpeciesListStats();
     LogModifierCascadeStats();
     LogStockpileDecayStats();
     LogStoreStats();
@@ -836,6 +865,8 @@ void Install(HMODULE self) {
     InstallModifierCascade(self, img);
     InstallRebuildCauses(self, img); // after InstallModifierCascade (both hook InvalidateChildren)
     InstallStockpileDecay(self, img); // after InstallBench: the new-day hook
+    InstallJobLimits(self, img); // after InstallBench: the frame and tick hooks
+    InstallTotalWar(self, img); // after InstallBench: the new-day hook
     InstallAchievements(self, img);
     // [speed] inside the simulation.
     InstallIntel(self, img);
@@ -895,10 +926,12 @@ void Install(HMODULE self) {
     InstallContactsScroll(self, img);
     InstallViewNavigation(self, img);
     InstallFleetSorting(self, img);
+    InstallSpeciesList(self, img);
     InstallTradeAmount(self, img);
     InstallTextSelection(self, img);
     InstallStarbaseTemplates(self, img);
     InstallShipDesignLibrary(self, img);
+    InstallEmpireQuotasTab(self, img); // after InstallEmpireQuotas
     InstallOutlinerWars(self, img);
     InstallEspionageRepeat(self, img);
     InstallUiCommandShortcuts(self, img);

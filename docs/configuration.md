@@ -2,15 +2,19 @@
 
 Edit `stellaris-engine-fixes.ini` beside `winmm.dll` in the game folder, then restart Stellaris for the changes to take effect. The defaults below are those in the [supplied configuration](../stellaris-engine-fixes.ini); use `0` to disable a switch and `1` to enable it unless its description specifies another value.
 
-**Multiplayer has not been tested at all, and everything else has had limited testing.** The descriptions below explain the implemented behavior, including experimental options, without guaranteeing compatibility with every game version, save or combination of mods.
+In-game testing covered selected features. The Empire Quotas lobby was tested as host. Multiplayer
+synchronization and campaigns with a second player remain unverified.
 
-The default configuration enables interface improvements, performance changes, the replacement memory allocator, AI fixes, numeric fixes, the fleet automation options, script storage, log retention and the update check. Gameplay changes, galaxy fixes, modded achievements, headless mode, verification modes, large-page allocation and multiplayer script storage are disabled. Before 0.4.1 the AI and numeric fixes were off by default; an INI kept from an earlier release (or merged by the updater) keeps the values you had. Keep the section headers when editing, because settings such as `enabled` have different meanings in different sections.
+The default configuration enables interface improvements, performance changes, the replacement memory allocator, bug fixes, AI fixes, numeric fixes, the fleet automation options, script storage, log retention and the update check. Gameplay changes, galaxy fixes, modded achievements, headless mode, verification modes, large-page allocation and multiplayer script storage are disabled. Before 0.4.1 the AI and numeric fixes were off by default; an INI kept from an earlier release (or merged by the updater) keeps the values you had. Keep the section headers when editing, because settings such as `enabled` have different meanings in different sections.
 
 ## Interface — `[interface]`
 
 | Setting | Default | Effect |
 |---|---:|---|
-| `fleet_sort` | `name` | Initial military outliner order. `name` sorts naturally with older fleets first when names match, `date` sorts oldest first, and `vanilla` restores the game's order. The **Name / Date / Game** header button cycles between them. With script storage enabled, the save keeps the choice and dates. For old saves, the oldest surviving ship supplies the initial fleet date. |
+| `fleet_sort` | `name` | Initial military outliner order. `name` sorts naturally with older fleets first when names match, `date` sorts oldest first, and `vanilla` uses the game's order. **Reorder Fleets** on Overview and Ships applies a choice immediately, including while paused. With script storage enabled, the save keeps the choice and dates. For old saves, the oldest surviving ship supplies the initial fleet date. |
+| `species_search` | `1` | Adds a search box to the species list. Matches species and subspecies names regardless of case or accents. |
+| `species_keep_scroll` | `1` | Retains the species list's scroll position when the view is reopened and when rows refresh. |
+| `species_fast_list` | `1` | Refreshes the list at most twice a second during ordinary play. Player actions refresh immediately. Batches layout and skips unnecessary work for rows outside the visible list. |
 | `remember_contacts_scroll` | `1` | Restores the Contacts list's scroll position. Closing Diplomacy returns to Contacts when Contacts opened it. |
 | `view_navigation` | `1` | Use the arrows, Tab or Shift+Tab to cycle through fleets of the same class, megastructures, and empires in Diplomacy. |
 | `trade_amount_entry` | `1` | Alt-click an amount or its **+** or **−** button in an empire deal or the market's monthly trade window to enter an amount in the game's text popup. The input receives keyboard focus automatically. |
@@ -135,9 +139,22 @@ The fixes preserve the save format, but changed resource totals, calculations an
 | `military_power_display` | `1` | Keeps large military-power values in the game's 64-bit abbreviated-number formatting path while retaining ordinary formatting, boss labels and colors. This changes the display only, does not correct the underlying power calculation, and is excluded from the settings checksum. |
 | `diplomatic_weight_arithmetic` | `1` | Protects base and final diplomatic weight, component/modifier totals, economic and technology scores, job weights and favor loans. It also covers vote sums, federation decisions and affected tooltip values, while retaining the game's final nonnegative limit. This option also installs the shared `fixed_point_conversion` fix even if that separate switch is `0`. |
 | `fleet_stat_arithmetic` | `1` | Protects maximum hull, armor and shield calculations and their fleet totals. When current and maximum totals cannot both fit, it scales the pair together to preserve the health ratio; ordinary totals retain their original values. |
-| `script_math_remainder` | `1` | In inline script math, `@[ x % 0 ]` gives `0` instead of crashing the game while it loads, and `x % -1` gives `0` instead of crashing for the most negative `x`. Remainders by zero are counted and logged as a warning. Changes results only where the game would crash. |
-| `remove_all_districts_guard` | `1` | Handles `remove_all_districts = yes` safely when a colony has no districts. |
 | `ship_regen_overflow` | `0` | Caps hull, armor or shields at their maximum when a positive regeneration or repair addition would overflow. An overflow can otherwise leave the ship at one hit point. |
+
+## Bug fixes — `[bugfixes]`
+
+All four fixes default to on when an INI is present. Installed fixes enter the multiplayer checksum.
+
+| Setting | Default | Effect |
+|---|---:|---|
+| `keep_job_limits_on_load` | `1` | Preserves saved job limits after loading, including disabled jobs added by governor bonuses. |
+| `total_war_shared_occupation` | `1` | Checks daily for enemy planets still occupied after joint total-war captures. Gives them to the starbase owner if that country is in the war, otherwise to the planet occupier. |
+| `script_math_remainder` | `1` | Makes `@[ x % 0 ]` return zero and handles the minimum signed value modulo `-1`. |
+| `remove_all_districts_guard` | `1` | Handles `remove_all_districts = yes` safely when a colony has no districts. |
+
+The script guards read a saved value from `[numeric_fixes]` if their new entry is absent. Their
+lines in the supplied INI are commented out so an update preserves any saved values. Uncomment
+either line under `[bugfixes]` to set it explicitly.
 
 ## Script storage — `[script_storage]`
 
@@ -192,14 +209,21 @@ Both settings default to `0`. They change simulation results and enter the setti
 
 ## Empire quotas — `[empire_quotas]`
 
-On 4.6.2 this applies to random empires when creating a galaxy. Fixed empires and empires added by
-origins are outside the quotas. The game falls back to its own choices for an empire if it cannot
-satisfy that empire's rule. Active rules enter the multiplayer checksum.
+On 4.6.2, quotas apply to randomly generated empires in a new galaxy. The game falls back to
+its own choices if it cannot satisfy an empire's rule. Fixed empires and those spawned by origins
+are outside the quotas.
+
+Open **Empire Quotas** next to Advanced Settings to add, edit, or remove rules. Changes are saved
+to the INI immediately. Adding the first quota enables the rules. A multiplayer host edits the
+rules and clients can view the host's list. The lobby tab requires active quotas or another
+result-changing setting at startup. Each player needs the same quota protocol. The host's rules
+are sent to the lobby and local rule lists can differ.
 
 | Setting | Default | Effect |
 |---|---:|---|
 | `enabled` | `0` | Applies the configured rules when generating a new galaxy. |
 | `include_player` | `1` | Includes the player's empire when it is randomly generated. |
+| `setup_tab` | `1` | Adds the Empire Quotas editor to single-player setup and to compatible multiplayer lobbies. |
 | `rule1`, `rule2`, … | unset | One rule per line. Use `min=N`, `max=N` or `percent=P` with ethics, authority, civics, origin, species class or nomad criteria. |
 
 ```ini
@@ -284,13 +308,14 @@ The output is written to `stellaris-engine-fixes.log` beside the DLL. See [Devel
 
 ## Multiplayer checksum — `[multiplayer]`
 
-**Multiplayer has not been tested at all.** The checksum mechanism is implemented to distinguish configurations that can produce different simulation results, and is not a claim that matching configurations have been verified to remain synchronized.
+The Empire Quotas host lobby was exercised on Steam 4.6.2. Synchronization with a second player
+and live campaigns with matching settings remain unverified.
 
 | Setting | Default | Effect |
 |---|---:|---|
 | `settings_in_checksum` | `1` | Adds enabled gameplay-changing settings to the game's checksum at startup. `0` leaves the checksum unchanged by this mechanism even when those settings differ, removing the intended compatibility check. |
 
-The fingerprint includes nonzero settings in `[numeric_fixes]`, `[ai_fixes]`, `[galaxy]`, `[gameplay]` and `[fleet_automation]` (with a hash of its lists), except the display-only `military_power_display`. It also includes active empire quota rules. With script storage enabled, `[script_storage] multiplayer=1` enters the checksum. Unknown nonzero keys in the two fixes sections are included as well, so avoid leaving unused experimental settings there. With none of the included settings enabled, this mechanism does not change the game's checksum.
+The fingerprint includes enabled `[bugfixes]` that installed and settings in `[numeric_fixes]`, `[ai_fixes]`, `[galaxy]`, `[gameplay]` and `[fleet_automation]` (with a hash of its lists), except the display-only `military_power_display`. It records the empire quota protocol for compatible lobbies. The host distributes the rules separately. With script storage enabled, `[script_storage] multiplayer=1` enters the checksum. Unknown nonzero keys in the two fixes sections are included as well, so avoid leaving unused experimental settings there. With none of the included settings enabled, this mechanism does not change the game's checksum.
 
 The checksum records configured settings rather than proving that every requested hook installed successfully. Check the startup log for failures, particularly after a game update. Different settings are intended to prevent players from joining the same game, but this behavior and live synchronization still need multiplayer testing.
 

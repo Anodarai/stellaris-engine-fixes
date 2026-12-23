@@ -10,7 +10,8 @@
 //
 // The text is built from the ini: every key of [numeric_fixes], [ai_fixes], [galaxy] and [gameplay] with a value other
 // than 0, sorted, except the keys known to change the display only. A key this file doesn't know
-// is counted, so a new fix is covered without a change here. [fleet_automation] enters as installed
+// is counted, so a new fix is covered without a change here. [bugfixes] enters as installed
+// (AddBugfix: a new setting there needs a call), and so does [fleet_automation]
 // (AddFleetAutomation), with its dig-site list as a hash; [gameplay] multiplicative_modifier_keys
 // as a hash when multiplicative_modifiers is installed (AddModifierCurve).
 //
@@ -40,6 +41,8 @@ constexpr char kRules[] = "sef-rules-1";
 
 // Settings of the two sections that change the display only.
 constexpr const char* kDisplayOnly[] = {"numeric_fixes.military_power_display"};
+// Settings now in [bugfixes], left in an older ini: they count there, whichever section they come from.
+constexpr const char* kMoved[] = {"numeric_fixes.script_math_remainder", "numeric_fixes.remove_all_districts_guard"};
 
 struct Setting {
     std::string section, key, value;
@@ -72,10 +75,19 @@ inline void AddFleetAutomation(bool science, bool military, bool army, int power
         out.push_back({"fleet_automation", "lists_hash", std::to_string(listsHash)});
 }
 
-// [empire_quotas] as installed: new galaxies' random empires follow its rules, text that enters as a hash.
-inline void AddEmpireQuotas(bool on, long rulesHash, std::vector<Setting>& out) {
-    if (on)
-        out.push_back({"empire_quotas", "rules_hash", std::to_string(rulesHash)});
+// [empire_quotas]: every player must understand the host's quotas, which are sent when a game starts
+// (empirequotas_mp.inl). The quotas themselves need not match. Raise it when the messages or what the
+// generator makes of a rule change.
+constexpr int kQuotasProtocol = 1;
+inline void AddEmpireQuotas(bool multiplayer, std::vector<Setting>& out) {
+    if (multiplayer)
+        out.push_back({"empire_quotas", "multiplayer", std::to_string(kQuotasProtocol)});
+}
+
+// [bugfixes] as installed: its settings are on by default, so one missing from the ini counts too.
+inline void AddBugfix(const char* key, bool installed, std::vector<Setting>& out) {
+    if (installed)
+        out.push_back({"bugfixes", key, "1"});
 }
 
 // [gameplay] multiplicative_modifiers as installed: its key list is text, which the section's rule
@@ -121,6 +133,8 @@ inline std::string Fingerprint(const std::vector<Setting>& settings) {
         bool display = false;
         for (const char* d : kDisplayOnly)
             display = display || name == d;
+        for (const char* m : kMoved)
+            display = display || name == m;
         if (display)
             continue;
         // Read as the installers read it (ini::File::GetInt): "0x1" and "\"1\"" are on.

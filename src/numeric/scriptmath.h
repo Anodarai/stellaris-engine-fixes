@@ -1,4 +1,4 @@
-// [numeric_fixes] script_math_remainder: the `%` operator of inline script math (`@[ a % b ]`).
+// [bugfixes] script_math_remainder: the `%` operator of inline script math (`@[ a % b ]`).
 //
 // NMathParser::SolveExpression<CFixedPoint> (4.6.1 Steam 141d6ff80) applies each binary operator to
 // the two values on top of its stack. Division tests the divisor for zero; the remainder does not:

@@ -229,8 +229,8 @@ int wmain(int argc, wchar_t** argv) {
         "resource_amount_rounding",     "fixed_point_conversion",      "fleet_power_arithmetic",
         "resource_multiplication",      "stockpile_arithmetic",        "military_power_display",
         "diplomatic_weight_arithmetic", "fleet_stat_arithmetic",       "income_forecast_arithmetic",
-        "income_target_arithmetic",     "income_production_arithmetic", "script_math_remainder",
-        "remove_all_districts_guard", "ship_regen_overflow"};
+        "income_target_arithmetic",     "income_production_arithmetic", "ship_regen_overflow",
+        "script_math_remainder"}; // the last from an older ini: it is in [bugfixes] now
     auto ini = IniPath(self);
     for (auto option : options)
         if (!WritePrivateProfileStringA("numeric_fixes", option, "1", ini.c_str()))
@@ -250,6 +250,12 @@ int wmain(int argc, wchar_t** argv) {
             !WritePrivateProfileStringA("speed", (std::string(key) + "_verify").c_str(), verify ? "1" : "0", ini.c_str()))
             return 2;
     }
+    // [bugfixes]: on when missing, the old section's value while it has none of its own.
+    WritePrivateProfileStringA("numeric_fixes", "test_old_off", "0", ini.c_str());
+    WritePrivateProfileStringA("numeric_fixes", "test_new_off", "1", ini.c_str());
+    WritePrivateProfileStringA("bugfixes", "test_new_off", "0", ini.c_str());
+    WritePrivateProfileStringA("numeric_fixes", "test_new_on", "0", ini.c_str());
+    WritePrivateProfileStringA("bugfixes", "test_new_on", "1", ini.c_str());
     ReloadIni(self);
     auto mod = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!mod)
@@ -318,6 +324,11 @@ int wmain(int argc, wchar_t** argv) {
             printf("FAIL installed %s\n", name);
         }
     };
+    check(BugFix(self, "test_missing", "test", "numeric_fixes") && BugFix(self, "test_missing", "test") &&
+              !BugFix(self, "test_old_off", "test", "numeric_fixes") &&
+              !BugFix(self, "test_new_off", "test", "numeric_fixes") &&
+              BugFix(self, "test_new_on", "test", "numeric_fixes"),
+          "[bugfixes] defaults and older inis");
     check(numeric::integerDivision.Active() && (numeric::integerDivision.verify != nullptr) == verify,
           "fast_integer_division configuration");
     check(shipstats::numericModifiers.Active() && (shipstats::numericModifiers.verify != nullptr) == verify &&

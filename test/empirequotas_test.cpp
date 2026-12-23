@@ -173,6 +173,34 @@ int main() {
         CHECK(eq::ChooseClass(s, "MAM", {}, rng) == "LITHOID");
     }
 
+    // The class a slot's other parts need or rule out.
+    {
+        auto fit = [](int part, const char* key, bool machineAge, bool exclude = false) {
+            eq::SlotPlan s;
+            (exclude ? s.none : s.fill)[part] = {key};
+            eq::FitClass(s, machineAge);
+            return s;
+        };
+        auto needs = [](const eq::SlotPlan& s) { return s.fill[eq::kSpeciesClass] == eq::Keys{"MACHINE"}; };
+        auto forbids = [](const eq::SlotPlan& s) { return s.none[eq::kSpeciesClass] == eq::Keys{"MACHINE"}; };
+        for (bool age : {false, true}) {
+            CHECK(needs(fit(eq::kAuthority, "auth_machine_intelligence", age)));
+            CHECK(needs(fit(eq::kCivics, "civic_machine_servitor", age)));
+            CHECK(forbids(fit(eq::kAuthority, "auth_hive_mind", age)));
+            CHECK(forbids(fit(eq::kCivics, "civic_hive_ascetic", age)));
+            CHECK(forbids(fit(eq::kAuthority, "auth_democratic", age)) == !age);
+            CHECK(forbids(fit(eq::kEthics, "ethic_pacifist", age)) == !age);
+            CHECK(forbids(fit(eq::kEthics, "ethic_gestalt_consciousness", age, true)) == !age);
+            const eq::SlotPlan either = fit(eq::kEthics, "ethic_gestalt_consciousness", age);
+            CHECK(!needs(either) && !forbids(either));
+        }
+        eq::SlotPlan named;
+        named.fill[eq::kAuthority] = {"auth_hive_mind"};
+        named.fill[eq::kSpeciesClass] = {"MACHINE"}; // as the rule says, even if the game can't
+        eq::FitClass(named, true);
+        CHECK(needs(named) && named.none[eq::kSpeciesClass].empty());
+    }
+
     // nomadic=: parsed, matched, and kept to slots of its kind, before rules for either kind.
     {
         CHECK(R("nomadic=yes").want.nomadic == 1 && R("nomadic=no ethics=a").want.nomadic == 0);

@@ -199,7 +199,8 @@ inline bool ReadSnapshot(const std::string& text, pdxstore::Store& global, pdxst
 // ---- Messages: the snapshot cut into chat texts ----
 // "@sef-store-1:<hash of the snapshot, 8 hex digits>:<index>:<count>:<base64 of this piece>"
 
-inline std::vector<std::string> MakeMessages(const std::string& snapshot) {
+// `prefix`: whose messages they are; script storage's unless given ([empire_quotas] has its own).
+inline std::vector<std::string> MakeMessages(const std::string& snapshot, const char* prefix = kPrefix) {
     std::vector<std::string> out;
     if (snapshot.size() > kMaxSnapshot)
         return out;
@@ -207,14 +208,15 @@ inline std::vector<std::string> MakeMessages(const std::string& snapshot) {
     const uint32_t hash = Hash(snapshot);
     char head[64];
     for (size_t i = 0; i < count; ++i) {
-        sprintf_s(head, "%s%08x:%zu:%zu:", kPrefix, hash, i, count);
+        sprintf_s(head, "%s%08x:%zu:%zu:", prefix, hash, i, count);
         out.push_back(head + Base64Encode(snapshot.substr(i * kChunkBytes, kChunkBytes)));
     }
     return out;
 }
 
-inline bool IsMessage(const char* text, size_t size) {
-    return size >= sizeof(kPrefix) - 1 && memcmp(text, kPrefix, sizeof(kPrefix) - 1) == 0;
+inline bool IsMessage(const char* text, size_t size, const char* prefix = kPrefix) {
+    const size_t n = strlen(prefix);
+    return size >= n && memcmp(text, prefix, n) == 0;
 }
 
 // Puts the messages of one snapshot together again. They arrive in order; anything else drops
@@ -228,8 +230,10 @@ class Assembler {
         Bad,      // taken and dropped; *error says why
     };
 
+    explicit Assembler(const char* prefix = kPrefix) : prefix_(prefix) {}
+
     Result Feed(const std::string& message, std::string* snapshot, std::string* error) {
-        if (!IsMessage(message.data(), message.size()))
+        if (!IsMessage(message.data(), message.size(), prefix_))
             return Result::NotOurs;
         auto bad = [&](const char* why) {
             Reset();
@@ -238,7 +242,7 @@ class Assembler {
         };
         if (message.size() > kMaxMessage || message.find('\0') != std::string::npos)
             return bad("invalid message length or NUL");
-        const char* p = message.data() + sizeof(kPrefix) - 1;
+        const char* p = message.data() + strlen(prefix_);
         const char* end = message.data() + message.size();
         unsigned hash = 0;
         size_t index = 0, count = 0;
@@ -290,6 +294,7 @@ class Assembler {
     }
 
   private:
+    const char* prefix_;
     std::string text_;
     uint32_t hash_ = 0;
     size_t count_ = 0, next_ = 0;

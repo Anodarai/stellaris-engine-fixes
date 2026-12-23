@@ -79,6 +79,9 @@ constexpr size_t kInsertAtCall = 12;
 // of the random designs after the humans' are flagged nomadic; it shuffles those flags.
 constexpr char kNomadShuffle[] = "48 8B 95 ?? ?? ?? ?? 48 8D 4C 24 ?? E8";
 constexpr size_t kNomadShuffleCall = 12;
+// mov r11,[_DLCMask] / shr r11,22h / and r11b,1: without that DLC no nomads are flagged or shuffled.
+constexpr char kNomadDlc[] = "4C 8B 1D ?? ?? ?? ?? 49 C1 EB 22 41 80 E3 01";
+constexpr int kNomadDlcBit = 0x22, kMachineAgeDlcBit = 0x19; // NGameDLC::GetDLCFromName
 
 // CountHumanEmpiresToSpawn, the function's first call: mov rax,[rax+90h] / mov [rbp+?],rax / call.
 constexpr char kHumans[] = "48 8B 80 ?? ?? ?? ?? 48 89 45 ?? E8";
@@ -127,6 +130,7 @@ struct Locations {
     uint8_t* insertAt = nullptr;         // CPdxArray<T*>::InsertAt
     uint8_t* countHumans = nullptr;      // CountHumanEmpiresToSpawn
     uint8_t* nomadShuffleCall = nullptr; // its ShuffleArray call on the nomad flags
+    const uint64_t* dlcMask = nullptr;
     uint32_t designs = 0, classes = 0, randomizedFlag = 0, designSize = 0;
     // Solver offsets (from the solver's start)
     uint32_t ethics = 0, authority = 0, civics = 0, origin = 0;
@@ -170,6 +174,162 @@ inline uint8_t* FindIn(uint8_t* fn, size_t size, const char* what, const char* p
 
 } // namespace detail
 
+// --- The setup screen's tab (empirequotas_tab.inl) --------------------------------------------
+
+// CGameSetupGalaxyView's constructor: CGuiView("gamesetup_setupview"), then its three vtables.
+constexpr char kSetupView[] =
+    "48 8D 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 90 48 8D 05 ?? ?? ?? ?? 48 89 06 48 8D 05 ?? ?? ?? ?? 48 89 46 38 "
+    "48 8D 05 ?? ?? ?? ?? 48 89 46 40 48 89 9E 98 00 00 00 48 89 BE A0 00 00 00";
+constexpr size_t kSetupViewName = 3, kSetupViewVtable = 16, kSetupViewUpdateSlot = 0x20;
+constexpr char kSetupViewWindow[] = "gamesetup_setupview";
+// Its Update: the settings list's update (+0x108), then the AI empires preview.
+constexpr char kSetupViewUpdate[] =
+    "40 53 48 83 EC 20 48 8B D9 48 8B 89 ?? ?? 00 00 48 85 C9 74 09 48 8B 01 FF 90 08 01 00 00";
+// CMPGameSetupView's constructor: CGuiView("mp_game_setup") at +0x10, CGameSetup, then the vtables.
+constexpr char kLobbyView[] =
+    "48 8D 15 ?? ?? ?? ?? 48 83 C1 10 E8 ?? ?? ?? ?? 90 48 8D 8E ?? ?? ?? ?? E8 ?? ?? ?? ?? 90 "
+    "48 8D 05 ?? ?? ?? ?? 48 89 06 48 8D 05 ?? ?? ?? ?? 48 89 46 10 48 8D 05 ?? ?? ?? ?? 48 89 46 48";
+constexpr size_t kLobbyViewName = 3, kLobbyViewVtable = 43;
+constexpr char kLobbyViewWindow[] = "mp_game_setup";
+// Its Update (of the CGuiView part): CGameSetup's update first; later the players are counted:
+//   mov r11,[g_CurrentGameState]; movsxd r12,[r11+count]; mov rbx,r12; test r12d,r12d; jle
+constexpr char kLobbyViewUpdate[] = "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? 48 81 EC ?? ?? ?? ?? "
+                                    "4C 8B F1 33 F6 44 8B E6 89 B5 ?? ?? ?? ?? 48 81 C1 ?? ?? ?? ?? E8";
+constexpr char kLobbyHumans[] = "4C 8B 1D ?? ?? ?? ?? 4D 63 63 ?? 49 8B DC 45 85 E4 0F 8E";
+// DoStart's checks, which say what the game may pick at random:
+//   civics: test byte [rbx+isOrigin],1 / jz / IsPlayable(civic) / ... / cmp byte [rbx+hidden],0 / jnz /
+//           mov rcx,[rbx+potential]
+constexpr char kStartCivic[] =
+    "F6 83 ?? ?? ?? ?? 01 0F 84 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 84 C0 0F 84 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? "
+    "84 C0 0F 85 ?? ?? ?? ?? 41 38 6E 0A 75 ?? 40 38 6B ?? 0F 85 ?? ?? ?? ?? 48 8B 8B ?? ?? ?? ??";
+constexpr size_t kStartCivicOrigin = 2, kStartCivicPlayable = 16, kStartCivicHidden = 54, kStartCivicPotential = 64;
+//   ethics: IsPlayable(ethic, country)
+constexpr char kStartEthic[] = "49 8B 96 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 84 C0 0F 84";
+constexpr size_t kStartEthicPlayable = 10;
+//   authorities: IsPlayable(authority) / jz / ... / cmp byte [r15+hidden],0 / jnz / mov rcx,[r15+potential]
+constexpr char kStartAuthority[] =
+    "4D 8B 7D 00 49 8B CF E8 ?? ?? ?? ?? 84 C0 0F 84 ?? ?? ?? ?? 41 80 7E 0A 00 0F 85 ?? ?? ?? ?? "
+    "41 80 7F ?? 00 0F 85 ?? ?? ?? ?? 49 8B 8F ?? ?? ?? ??";
+constexpr size_t kStartAuthorityPlayable = 7, kStartAuthorityHidden = 34, kStartAuthorityPotential = 45;
+// CSpecies::GetRandomClass' loop: CSpeciesClass::IsRandomized(class, null country).
+constexpr char kRandomClass[] = "49 8B 47 ?? 4E 8B 3C 28 33 D2 49 8B CF E8 ?? ?? ?? ?? 84 C0 0F 84";
+constexpr size_t kRandomClassCall = 13;
+// PdxLocalize(CString* out, const {text, size, flag}*) and the string's destructor, as one label sets
+// its text (the same code as fleetautomation::kToggleLabel, which has it in its context).
+constexpr char kLocalize[] =
+    "48 8B 9F ?? ?? ?? ?? 41 8B 45 20 49 83 7E 18 10 72 03 4D 8B 36 4C 89 75 ?? 89 45 ?? C6 45 ?? 00 0F 28 45 ?? "
+    "66 0F 7F 45 ?? 48 8D 55 ?? 48 8D 4D ?? E8 ?? ?? ?? ?? 90 48 8B D0 48 8B CB E8 ?? ?? ?? ?? 90 48 8D 4D ?? E8";
+constexpr size_t kLocalizeCall = 49, kLocalizeDestroy = 71;
+
+struct TabLocations {
+    uintptr_t* updateSlot = nullptr; // CGameSetupGalaxyView's vtable: Update
+    uint8_t* update = nullptr;
+    uint8_t* localize = nullptr;
+    uint8_t* destroyString = nullptr;
+    uint8_t* civicPlayable = nullptr;     // bool(civic)
+    uint8_t* authorityPlayable = nullptr; // bool(authority)
+    uint8_t* ethicPlayable = nullptr;     // bool(ethic, country or null)
+    uint8_t* classRandomized = nullptr;   // bool(class, country or null)
+    uint32_t civicIsOrigin = 0;           // bit 0 of this byte
+    uint32_t hidden = 0;                  // civics and authorities: not listed in the empire designer
+    uint32_t civicPotential = 0, authorityPotential = 0; // CGovernmentRestrictions*
+};
+
+// The multiplayer lobby's screen (CMPGameSetupView).
+struct LobbyLocations {
+    uintptr_t* updateSlot = nullptr; // the vtable of its CGuiView: Update
+    uint8_t* update = nullptr;
+    uint8_t* const* gameState = nullptr; // g_CurrentGameState
+    uint32_t humanCount = 0;             // its players
+};
+
+inline bool LocateLobby(const locate::Image& img, LobbyLocations& out, std::string& error) {
+    uint8_t* view = locate::FindOne(img, "CMPGameSetupView's constructor", kLobbyView, error);
+    if (!view)
+        return false;
+    const uint8_t* name = locate::RelTarget(view + kLobbyViewName, view + kLobbyViewName + 4);
+    if (memcmp(name, kLobbyViewWindow, sizeof(kLobbyViewWindow)) != 0) {
+        error = "CMPGameSetupView's constructor names another window";
+        return false;
+    }
+    uint8_t* vtable = locate::RelTarget(view + kLobbyViewVtable, view + kLobbyViewVtable + 4);
+    out.updateSlot = reinterpret_cast<uintptr_t*>(vtable + kSetupViewUpdateSlot);
+    for (uint8_t* u : locate::FindInCode(img, kLobbyViewUpdate, 16))
+        if (*out.updateSlot == img.pointerBase + static_cast<uintptr_t>(u - img.base))
+            out.update = u;
+    if (!out.update) {
+        error = "CMPGameSetupView::Update is not in its vtable";
+        return false;
+    }
+    uint8_t* humans = detail::FindIn(out.update, 0x600, "CMPGameSetupView::Update's player count", kLobbyHumans, error);
+    if (!humans)
+        return false;
+    out.gameState = reinterpret_cast<uint8_t* const*>(locate::RelTarget(humans + 3, humans + 7));
+    out.humanCount = humans[10];
+    return true;
+}
+
+// After Locate(): `quotas` has DoStart and the species class database.
+inline bool LocateTab(const locate::Image& img, const Locations& quotas, TabLocations& out, std::string& error) {
+    using detail::CallTarget;
+    using detail::Disp;
+    uint8_t* view = locate::FindOne(img, "CGameSetupGalaxyView's constructor", kSetupView, error);
+    if (!view)
+        return false;
+    const uint8_t* name = locate::RelTarget(view + kSetupViewName, view + kSetupViewName + 4);
+    if (memcmp(name, kSetupViewWindow, sizeof(kSetupViewWindow)) != 0) {
+        error = "CGameSetupGalaxyView's constructor names another window";
+        return false;
+    }
+    uint8_t* vtable = locate::RelTarget(view + kSetupViewVtable, view + kSetupViewVtable + 4);
+    out.updateSlot = reinterpret_cast<uintptr_t*>(vtable + kSetupViewUpdateSlot);
+    std::vector<uint8_t*> updates = locate::FindInCode(img, kSetupViewUpdate, 16);
+    for (uint8_t* u : updates)
+        if (*out.updateSlot == img.pointerBase + static_cast<uintptr_t>(u - img.base))
+            out.update = u;
+    if (!out.update) {
+        error = "CGameSetupGalaxyView::Update is not in its vtable";
+        return false;
+    }
+    constexpr size_t span = 0x800;
+    uint8_t* civic = detail::FindIn(quotas.doStart, span, "DoStart's origin checks", kStartCivic, error);
+    uint8_t* ethic = civic ? detail::FindIn(quotas.doStart, span, "DoStart's ethic check", kStartEthic, error) : nullptr;
+    uint8_t* authority =
+        ethic ? detail::FindIn(quotas.doStart, span, "DoStart's authority checks", kStartAuthority, error) : nullptr;
+    uint8_t* cls = authority ? locate::FindOne(img, "GetRandomClass' class check", kRandomClass, error) : nullptr;
+    if (!cls)
+        return false;
+    out.civicIsOrigin = Disp(civic + kStartCivicOrigin);
+    out.civicPlayable = CallTarget(civic + kStartCivicPlayable);
+    out.hidden = civic[kStartCivicHidden];
+    out.civicPotential = Disp(civic + kStartCivicPotential);
+    out.ethicPlayable = CallTarget(ethic + kStartEthicPlayable);
+    out.authorityPlayable = CallTarget(authority + kStartAuthorityPlayable);
+    out.authorityPotential = Disp(authority + kStartAuthorityPotential);
+    out.classRandomized = CallTarget(cls + kRandomClassCall);
+    if (authority[kStartAuthorityHidden] != out.hidden || !out.civicPlayable || !out.ethicPlayable ||
+        !out.authorityPlayable || !out.classRandomized) {
+        error = "DoStart's checks look wrong";
+        return false;
+    }
+    // Every copy of the label code must call the same two functions.
+    for (uint8_t* p : locate::FindInCode(img, kLocalize, 8)) {
+        uint8_t* localize = CallTarget(p + kLocalizeCall);
+        uint8_t* destroy = CallTarget(p + kLocalizeDestroy);
+        if ((out.localize && localize != out.localize) || (out.destroyString && destroy != out.destroyString)) {
+            error = "PdxLocalize: its matches call different functions";
+            return false;
+        }
+        out.localize = localize;
+        out.destroyString = destroy;
+    }
+    if (!out.localize || !out.destroyString) {
+        error = "PdxLocalize: not found";
+        return false;
+    }
+    return true;
+}
+
 inline bool Locate(const locate::Image& img, Locations& out, std::string& error) {
     using detail::Disp;
     // RandomizeEmpireGovernments: its solver call, then the function around it.
@@ -199,8 +359,10 @@ inline bool Locate(const locate::Image& img, Locations& out, std::string& error)
     uint8_t* humans = insert ? detail::FindIn(out.randomize, 0x80, "CountHumanEmpiresToSpawn", kHumans, error) : nullptr;
     uint8_t* shuffle =
         humans ? detail::FindIn(out.randomize, span, "the nomad flags' shuffle", kNomadShuffle, error) : nullptr;
-    if (!shuffle)
+    uint8_t* dlc = shuffle ? detail::FindIn(out.randomize, span, "the nomads' DLC check", kNomadDlc, error) : nullptr;
+    if (!dlc)
         return false;
+    out.dlcMask = reinterpret_cast<const uint64_t*>(dlc + 7 + static_cast<int32_t>(Disp(dlc + 3)));
     out.nomadShuffleCall = shuffle + kNomadShuffleCall;
     out.designs = Disp(loop + kLoopDesigns);
     out.classes = loop[kLoopClasses];

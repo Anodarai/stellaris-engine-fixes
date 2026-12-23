@@ -148,24 +148,42 @@ inline bool LocateFleetHistory(const Image& img, const Locations& fleet, uint8_t
     return out.merge != nullptr;
 }
 
-struct FleetHeader {
-    size_t window = 0, ownership = 0;
+struct FleetTabs {
+    uint8_t* updateCall = nullptr;
+    uint8_t* listUpdate = nullptr;
+    size_t tabType = 0;
+    size_t options = 0, optionsWindow = 0;
+    size_t colonies = 0, coloniesWindow = 0;
 };
 
-inline bool LocateFleetHeader(const Image& img, const Locations& fleet, FleetHeader& out, std::string& error) {
-    // UpdateEntry reads the window to look up "title" before dispatching UpdateInternal.
-    auto* title = FindOne(img, "outliner group title window",
-        "48 8B F1 48 8B 49 ?? 48 8B 01 4C 8B 80 D0 00 00 00 45 33 E4 44 89 65 A0 0F 57 C0", error);
-    if (!title)
+inline bool LocateFleetTabs(const Image& img, FleetTabs& out, std::string& error) {
+    // COutlinerTab::InternalUpdate calls the base list update, then updates each native popup.
+    constexpr char popup[] =
+        "48 8B 8B ?? ?? 00 00 48 85 C9 74 17 48 8B 81 ?? ?? 00 00 48 85 C0 74 0B 80 78 41 00 74 05 E8";
+    const std::string pattern =
+        std::string("48 89 5C 24 10 57 48 83 EC 40 48 8B D9 E8 ?? ?? ?? ?? ") + popup +
+        " ?? ?? ?? ?? " + popup + " ?? ?? ?? ??";
+    auto* tab = FindOne(img, "COutlinerTab::InternalUpdate", pattern.c_str(), error);
+    if (!tab)
         return false;
-    auto branch = FindAll(fleet.fleetGroupUpdate, fleet.fleetGroupUpdate + 0x100,
-                          Parse("41 38 BE ?? ?? ?? ?? 0F 85 ?? ?? ?? ?? 48 8D 1D"), 2);
-    if (branch.size() != 1) {
-        error = "fleet group ownership check changed";
+    auto* baseUpdate = RelTarget(tab + 14, tab + 18);
+    if (!baseUpdate || FunctionStart(img, baseUpdate) != baseUpdate) {
+        error = "outliner list update call changed";
         return false;
     }
-    out.window = title[6];
-    out.ownership = Disp32(branch[0] + 3);
+    const auto tabType = FindAll(baseUpdate, baseUpdate + 0x100,
+                                Parse("FF 90 E8 00 00 00 48 63 8F ?? ?? ?? ??"), 2);
+    if (tabType.size() != 1) {
+        error = "outliner list tab type read changed";
+        return false;
+    }
+    out.updateCall = tab + 13;
+    out.listUpdate = baseUpdate;
+    out.tabType = Disp32(tabType[0] + 9);
+    out.options = Disp32(tab + 21);
+    out.optionsWindow = Disp32(tab + 33);
+    out.colonies = Disp32(tab + 56);
+    out.coloniesWindow = Disp32(tab + 68);
     return true;
 }
 

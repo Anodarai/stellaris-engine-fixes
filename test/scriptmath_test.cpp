@@ -1,4 +1,4 @@
-// Tests for scriptmath.h ([numeric_fixes] script_math_remainder): runs the stub on real operands and,
+// Tests for scriptmath.h ([bugfixes] script_math_remainder): runs the stub on real operands and,
 // given a stellaris.exe, checks that the remainder is found once with the bytes the stub replaces.
 // Usage: scriptmath_test.exe [<stellaris.exe>]
 #include <windows.h>

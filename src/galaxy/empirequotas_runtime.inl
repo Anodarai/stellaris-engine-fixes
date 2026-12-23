@@ -12,8 +12,9 @@
 // states run are held to the same rule, and a required civic one of them dropped is put back when
 // the civics are filled. What came out is logged per empire.
 //
-// Galaxy generation only; saves and running games are untouched. The galaxy it makes differs from the
-// game's for the same seed, so it is part of the multiplayer checksum when on (a hash of the rules).
+// Galaxy generation only; saves and running games are untouched. The setup screens' tab
+// (empirequotas_tab.inl) can change the rules while the game runs. Every machine of a multiplayer game
+// makes its own galaxy, so there they all use the rules the host sent (empirequotas_mp.inl).
 
 namespace eqrt {
 
@@ -31,13 +32,19 @@ using CopySolverFn = void*(__fastcall*)(void* dst, const void* src);
 using AssignConfigFn = void*(__fastcall*)(void* dst, const void* src);
 using DestroySolverFn = void(__fastcall*)(void* solver);
 
-constexpr int kMaxRules = 64;
 constexpr int kCivicRedraws = 64;
 constexpr int kMaxList = 256; // more than any list the solver keeps
 
 eq::Locations g_loc;
-std::vector<eq::Rule> g_rules;
+struct RuleSet {
+    std::vector<eq::Rule> rules;
+    bool includePlayer = true;
+};
+RuleSet g_liveRules; // the ini's until the tab changes them: single player, and what a host sends
+RuleSet g_hostRules; // multiplayer: the host's, as its commands brought them to this machine
+std::vector<eq::Rule> g_rules; // the galaxy being made
 bool g_includePlayer = true;
+locate::MultiplayerLocations g_session;
 RandomizeFn g_nextRandomize = nullptr;
 SolveFn g_nextSolve = nullptr;
 DoStartFn g_nextDoStart = nullptr;
@@ -437,6 +444,7 @@ void PlanGeneration() {
     for (size_t s = 0; s < slots.size(); ++s) {
         int design = slots[s];
         std::string now = Key(classes[design]);
+        eq::FitClass(g_gen.plan.slots[s], *g_loc.dlcMask >> eq::kMachineAgeDlcBit & 1);
         std::string want = eq::ChooseClass(g_gen.plan.slots[s], now, candidates, rng);
         if (want.empty()) {
             Log(LogLevel::Warn, "empire_quotas", "empire %d: no allowed species class among those the game chose; kept %s",
@@ -500,10 +508,23 @@ void __fastcall ShuffleHook(void* flags, void* random) {
     PlanGeneration();
 }
 
+// Multiplayer unless the game says otherwise.
+bool Multiplayer() {
+    __try {
+        const uint8_t* session = *g_session.session;
+        return session && session[g_session.flag] != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+}
+
 // Before the governments: which designs are random, and the plan (after the nomad shuffle when the
 // galaxy has nomads); after: the summary.
 void __fastcall RandomizeHook(int empires, int advanced, int nomads, void* random, uint8_t* meta) {
     g_gen = Generation{};
+    const RuleSet& now = Multiplayer() ? g_hostRules : g_liveRules;
+    g_rules = now.rules;
+    g_includePlayer = now.includePlayer;
     if (!MetaReadyRaw(meta, empires) || g_rules.empty()) {
         g_nextRandomize(empires, advanced, nomads, random, meta);
         return;
@@ -527,7 +548,8 @@ void __fastcall RandomizeHook(int empires, int advanced, int nomads, void* rando
     for (int i = 0; i < 16; ++i)
         g_gen.seed = (g_gen.seed ^ state[i]) * 0x100000001B3ull;
     g_gen.meta = meta;
-    if (nomads > 0)
+    const bool others = !g_gen.randomized.empty() && g_gen.randomized.back() >= g_gen.humans;
+    if (nomads > 0 && others && (*g_loc.dlcMask >> eq::kNomadDlcBit & 1)) // else the game shuffles no flags
         g_gen.deferred = true;
     else
         PlanGeneration();
@@ -536,7 +558,7 @@ void __fastcall RandomizeHook(int empires, int advanced, int nomads, void* rando
 
     if (g_gen.deferred)
         Log(LogLevel::Warn, "empire_quotas",
-            "%d nomads asked for, but the game flagged none (no DLC, or no random empire); no rules for this galaxy",
+            "%d nomads asked for, but the game flagged none; no rules for this galaxy",
             nomads);
     if (g_gen.active) {
         for (size_t r = 0; r < g_rules.size(); ++r) {
@@ -554,37 +576,54 @@ void __fastcall RandomizeHook(int empires, int advanced, int nomads, void* rando
 
 } // namespace eqrt
 
-long g_eqRulesHash = 0; // for the multiplayer checksum; 0 when off
-bool g_eqOn = false;
+bool g_eqOn = false; // hooked, with rules from the ini
+
+bool g_eqTab = false; // the setup screen's tab can be added (InstallEmpireQuotasTab)
+empirequotas::IniSettings g_eqSettings; // the ini's lines, for the tab
+empirequotas::TabLocations g_eqTabLoc;
+
+// Parses rule lines; false when one can't be read (the rules are then off).
+bool ParseEmpireQuotas(const std::vector<std::string>& lines, std::vector<empirequotas::Rule>& rules) {
+    rules.clear();
+    for (const std::string& line : lines) {
+        empirequotas::Rule rule;
+        std::string error;
+        if (!empirequotas::ParseRule(line, rule, error)) {
+            Log(LogLevel::Error, "empire_quotas", "'%s': %s; the rules are off", line.c_str(), error.c_str());
+            rules.clear();
+            return false;
+        }
+        rules.push_back(std::move(rule));
+    }
+    return true;
+}
 
 void InstallEmpireQuotas(HMODULE self, const locate::Image& img) {
-    if (!IniOnLogged(self, "empire_quotas", "enabled", false, "empire_quotas"))
+    const bool on = IniOnLogged(self, "empire_quotas", "enabled", false, "empire_quotas");
+    const bool tab = IniOn(self, "empire_quotas", "setup_tab", true);
+    if (!on && !tab)
         return;
-    std::vector<empirequotas::Rule> rules;
-    uint64_t hash = 1469598103934665603ull;
-    for (int i = 1; i <= eqrt::kMaxRules; ++i) {
+    g_eqSettings = {};
+    g_eqSettings.enabled = on;
+    for (int i = 1; i <= empirequotas::kMaxRuleLines; ++i) {
         std::string key = "rule" + std::to_string(i);
         std::string line = IniText(self, "empire_quotas", key.c_str(), "");
         if (line.empty())
             continue;
-        empirequotas::Rule rule;
-        std::string error;
-        if (!empirequotas::ParseRule(line, rule, error)) {
-            Log(LogLevel::Error, "empire_quotas", "%s: %s; the rules are off", key.c_str(), error.c_str());
-            return;
-        }
-        rules.push_back(std::move(rule));
-        for (char c : key + "=" + line + ";")
-            hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+        g_eqSettings.rules.push_back(std::move(line));
     }
-    if (rules.empty()) {
-        Log(LogLevel::Warn, "empire_quotas", "enabled, but no rule1=... lines; off");
+    std::vector<empirequotas::Rule> rules;
+    const bool valid = !on || ParseEmpireQuotas(g_eqSettings.rules, rules);
+    if (on && valid && rules.empty())
+        Log(LogLevel::Warn, "empire_quotas", "enabled, but no rule1=... lines");
+    if (rules.empty() && !tab)
         return;
-    }
-    eqrt::g_includePlayer = IniOn(self, "empire_quotas", "include_player", true);
+    g_eqSettings.includePlayer = IniOn(self, "empire_quotas", "include_player", true);
     std::string error;
-    if (!empirequotas::Locate(img, eqrt::g_loc, error)) {
-        Log(LogLevel::Error, "empire_quotas", "%s; off (4.6.2 only)", error.c_str());
+    if (!empirequotas::Locate(img, eqrt::g_loc, error) ||
+        !locate::LocateMultiplayer(img, eqrt::g_session, error)) {
+        // With the tab only (the default) an older build is no error.
+        Log(rules.empty() ? LogLevel::Info : LogLevel::Error, "empire_quotas", "%s; off (4.6.2 only)", error.c_str());
         return;
     }
     const uint32_t group = g_hooks.BeginGroup("empire_quotas");
@@ -615,10 +654,16 @@ void InstallEmpireQuotas(HMODULE self, const locate::Image& img) {
         Log(LogLevel::Error, "empire_quotas", "could not hook galaxy generation; off");
         return;
     }
-    eqrt::g_rules = std::move(rules);
+    if (tab) {
+        g_eqTab = empirequotas::LocateTab(img, eqrt::g_loc, g_eqTabLoc, error);
+        if (!g_eqTab)
+            Log(LogLevel::Warn, "empire_quotas", "no setup screen tab: %s", error.c_str());
+    }
+    if (rules.empty())
+        return; // the hooks do nothing until the tab adds rules
+    eqrt::g_liveRules = {std::move(rules), g_eqSettings.includePlayer};
     g_eqOn = true;
-    g_eqRulesHash = static_cast<long>(hash & 0x7FFFFFFF);
     Log(LogLevel::Info, "empire_quotas", "on: %zu rules for new galaxies' random empires%s (generator +%llX)",
-        eqrt::g_rules.size(), eqrt::g_includePlayer ? ", the player's random empire included" : "",
+        eqrt::g_liveRules.rules.size(), g_eqSettings.includePlayer ? ", the player's random empire included" : "",
         Rva(eqrt::g_loc.randomize));
 }

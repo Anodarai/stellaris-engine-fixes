@@ -23,6 +23,9 @@
 #include "../src/gameplay/empirefocus_patterns.h"
 #include "../src/gameplay/modifiercurve_patterns.h"
 #include "../src/gameplay/stockpiledecay_patterns.h"
+#include "../src/gameplay/joblimits_patterns.h"
+#include "../src/interface/specieslist/specieslist_patterns.h"
+#include "../src/gameplay/totalwar_patterns.h"
 #include "../src/galaxy/empirequotas_patterns.h"
 #include "../src/gameplay/modifiercascade_patterns.h"
 #include "../src/numeric/scriptmath.h"
@@ -335,18 +338,17 @@ int main(int argc, char** argv) {
         return 1;
     }
     locate::FleetHistoryLocations history;
-    locate::FleetHeader header;
+    locate::FleetTabs fleetTabs;
     if (!locate::LocateFleetHistory(img, loc, bench.gameState, history, error) ||
-        !locate::LocateFleetHeader(img, loc, header, error)) {
+        !locate::LocateFleetTabs(img, fleetTabs, error)) {
         printf("FAIL fleet sorting: %s\n", error.c_str());
         return 1;
     }
-    printf("fleet create +%llX (%zu bytes), merge +%llX, window +%zx, ownership +%zx\n",
-           rva(history.create), history.createStolen, rva(history.merge), header.window, header.ownership);
+    printf("fleet create +%llX (%zu bytes), merge +%llX, outliner list update +%llX, tab type +%zx\n",
+           rva(history.create), history.createStolen, rva(history.merge), rva(fleetTabs.listUpdate), fleetTabs.tabType);
     expect("fleet creation", rva(history.create), 0x2689b0);
     expect("fleet merge", rva(history.merge), 0xc84e50);
-    expect("fleet header window", header.window, 0x70);
-    expect("fleet ownership", header.ownership, 0x1c0);
+    expect("fleet outliner tab type", fleetTabs.tabType, 0xe4);
     printf("located the benchmark's functions\n");
     expect("console Execute", rva(bench.execute), 0x1b43650);
     expect("consoleLockedFlag", bench.consoleLockedFlag, 0xa9);
@@ -707,6 +709,55 @@ int main(int argc, char** argv) {
         printf("FAIL modifier layout differs from 4.5.2-4.6.1's\n");
         ++failures;
     }
+    joblimits::Locations jobs;
+    if (!joblimits::Locate(img, jobs, error)) {
+        printf("FAIL job limits: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the job limits: call 0x%llX of CreateAndDestroyJobs 0x%llX (colony id +0x%X, jobs +0x%X; job id +0x%X, "
+           "type +0x%X, maximum +0x%X, limits +0x%X +0x%X)\n",
+           rva(jobs.createCall), rva(jobs.create), jobs.colonyId, jobs.colonyJobs, jobs.jobId, jobs.jobType, jobs.maximum,
+           jobs.manual, jobs.automated);
+    expect("CreateAndDestroyJobs", rva(jobs.create), 0xb328b0);
+    if (jobs.colonyId != 0x10 || jobs.jobId != 0x10 || jobs.jobType != 0x18) {
+        printf("FAIL job limits: the colony or job layout differs from 4.5.2-4.6.2's\n");
+        ++failures;
+    }
+    specieslist::Locations list;
+    if (!specieslist::Locate(img, list, error)) {
+        printf("FAIL species list: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the species list: Update 0x%llX, UpdateSpeciesList 0x%llX, UpdateItem 0x%llX, GetBaseSpecies 0x%llX "
+           "(mode +0x%X, rows +0x%X, selected +0x%X, listbox +0x%X; header +0x%X, open +0x%X, species +0x%X; id +0x%X; "
+           "sluggish +0x%X, scrollbar +0x%X value +0x%X)\n",
+           rva(list.update), rva(list.list), rva(list.updateItem), rva(list.baseSpecies), list.mode, list.items,
+           list.selected, list.listbox, list.header, list.open, list.species, list.speciesId, list.sluggish,
+           list.scrollbar, list.scrollValue);
+    printf("located its rows: PerFrameUpdate 0x%llX, SetScissorRectangle 0x%llX, COverlappingElementsBox::Update 0x%llX "
+           "(object +0x%X), CheckIsParentsRendered 0x%llX\n",
+           rva(list.rowFrame), rva(list.rowScissor), rva(list.overlap), list.overlapOrigo, rva(list.rendered));
+    if (list.overlapOrigo != 0x1a0 || list.header != 0x270 || list.species != 0x288 || list.speciesId != 0x10 || list.sluggish != 0x2ec ||
+        list.scrollbar != 0x288 || list.scrollValue != 0xd8) {
+        printf("FAIL species list: the row or list box layout differs from 4.5.2-4.6.2's\n");
+        ++failures;
+    }
+    totalwar::Locations total;
+    if (!totalwar::Locate(img, total, error)) {
+        printf("FAIL total war occupation: %s\n", error.c_str());
+        return 1;
+    }
+    printf("located the total war hand-over: ForEachCedeablePlanet 0x%llX, GetWarWith 0x%llX, IsTotalWar 0x%llX, together "
+           "0x%llX, lambda 0x%llX (system id +0x%X, planets +0x%X, owner +0x%X; planet id +0x%X, carrier +0x%X; country id "
+           "+0x%X, valid +0x%X; war valid +0x%X, attackers +0x%X, goals +0x%X +0x%X, threat +0x%X)\n",
+           rva(total.cedePlanets), rva(total.getWarWith), rva(total.isTotalWar), rva(total.together), rva(total.lambdaVtbl),
+           total.systemId, total.systemPlanets, total.systemOwner, total.planetId, total.planetCarrier, total.countryId,
+           total.countryValid, total.warValid, total.attackers, total.attackerGoal, total.defenderGoal, total.threat);
+    expect("CGalacticObject::ForEachCedeablePlanet", rva(total.cedePlanets), 0x878800);
+    if (total.systemId != 8 || total.attackers != 0x88 || total.attackerGoal != 0xd8 || total.defenderGoal != 0xf8) {
+        printf("FAIL total war occupation: the war layout differs from 4.5.2-4.6.2's\n");
+        ++failures;
+    }
     stockpiledecay::Locations stockpile;
     if (!stockpiledecay::Locate(img, stockpile, error)) {
         printf("FAIL stockpile cap: %s\n", error.c_str());
@@ -760,10 +811,10 @@ int main(int argc, char** argv) {
         const bool found = empirequotas::Locate(img, quotas, quotaError);
         if (found)
             printf("located the empire generator at 0x%llX (solver call 0x%llX, DoStart 0x%llX called at 0x%llX, civic "
-                   "draw 0x%llX, civic fill called at 0x%llX, nomad shuffle 0x%llX; designs +0x%X x 0x%X, flag +0x%X, classes +0x%X; solver ethics +0x%X, candidates "
+                   "draw 0x%llX, civic fill called at 0x%llX, nomad shuffle 0x%llX, DLC mask 0x%llX; designs +0x%X x 0x%X, flag +0x%X, classes +0x%X; solver ethics +0x%X, candidates "
                    "+0x%X..+0x%X; databases +0x%X/+0x%X)\n",
                    rva(quotas.randomize), rva(quotas.solveCall), rva(quotas.doStart), rva(quotas.doStartCall),
-                   rva(quotas.civicDrawCall), rva(quotas.fillCivicsCall), rva(quotas.nomadShuffleCall), quotas.designs, quotas.designSize, quotas.randomizedFlag, quotas.classes,
+                   rva(quotas.civicDrawCall), rva(quotas.fillCivicsCall), rva(quotas.nomadShuffleCall), rva(quotas.dlcMask), quotas.designs, quotas.designSize, quotas.randomizedFlag, quotas.classes,
                    quotas.ethics, quotas.preferredEthics, quotas.potentialOrigins, quotas.civicsDb.objects,
                    quotas.civicsDb.count);
         if (found)
@@ -782,6 +833,28 @@ int main(int argc, char** argv) {
                     quotas.origin != 0x50 || quotas.potentialEthics != 0x3e0 || quotas.civicsDb.objects != 0x58 ||
                     quotas.civicsDb.count != 0x64)) {
             printf("FAIL empire generator: layout differs from 4.6.2's\n");
+            ++failures;
+        }
+        empirequotas::TabLocations tab;
+        const bool tabFound = found && empirequotas::LocateTab(img, quotas, tab, quotaError);
+        if (tabFound)
+            printf("located the setup screen's Update 0x%llX, PdxLocalize 0x%llX, IsPlayable of civics 0x%llX, authorities "
+                   "0x%llX and ethics 0x%llX, IsRandomized 0x%llX (origin flag +0x%X, hidden +0x%X, potential +0x%X/+0x%X)\n",
+                   rva(tab.update), rva(tab.localize), rva(tab.civicPlayable), rva(tab.authorityPlayable),
+                   rva(tab.ethicPlayable), rva(tab.classRandomized), tab.civicIsOrigin, tab.hidden, tab.civicPotential,
+                   tab.authorityPotential);
+        if (is462 && (!tabFound || tab.civicIsOrigin != 0x8a4 || tab.hidden != 0x71 || tab.civicPotential != 0x238 ||
+                      tab.authorityPotential != 0x158)) {
+            printf("FAIL empire quotas tab: %s\n", tabFound ? "layout differs from 4.6.2's" : quotaError.c_str());
+            ++failures;
+        }
+        empirequotas::LobbyLocations lobby;
+        const bool lobbyFound = is462 && empirequotas::LocateLobby(img, lobby, quotaError);
+        if (lobbyFound)
+            printf("located the multiplayer lobby's Update 0x%llX, its game state 0x%llX and player count +0x%X\n",
+                   rva(lobby.update), rva(reinterpret_cast<const uint8_t*>(lobby.gameState)), lobby.humanCount);
+        if (is462 && (!lobbyFound || lobby.humanCount != 0x24)) {
+            printf("FAIL empire quotas lobby tab: %s\n", lobbyFound ? "layout differs from 4.6.2's" : quotaError.c_str());
             ++failures;
         }
     }

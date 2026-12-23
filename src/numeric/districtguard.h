@@ -1,4 +1,4 @@
-// [numeric_fixes] remove_all_districts_guard: the script effect `remove_all_districts = yes` on a colony
+// [bugfixes] remove_all_districts_guard: the script effect `remove_all_districts = yes` on a colony
 // that has no districts.
 //
 // CRemoveAllDistrictsEffect::ExecuteActual (4.6.1 Steam 14189a6e0, GOG 4.5.2 141723390) takes the

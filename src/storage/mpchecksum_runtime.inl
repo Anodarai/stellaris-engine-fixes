@@ -35,10 +35,16 @@ void InstallMpChecksum(HMODULE self, const locate::Image& img) {
                                  ini.GetInt("script_storage", "multiplayer", 0) != 0, settings);
     // Automated fleets choose other targets with these on (fleetautomation_runtime.inl, installed first).
     mpchecksum::AddFleetAutomation(g_faScience, g_faMilitary, g_faArmy, g_faPowerPercent, g_faListsHash, settings);
+    // Fixes of the game's bugs, on by default, as installed.
+    mpchecksum::AddBugfix("keep_job_limits_on_load", g_jlOn, settings);
+    mpchecksum::AddBugfix("total_war_shared_occupation", g_twOn, settings);
+    mpchecksum::AddBugfix("script_math_remainder", g_scriptMathInstalled, settings);
+    mpchecksum::AddBugfix("remove_all_districts_guard", g_districtGuardInstalled, settings);
     // The keys whose sources multiply (modifiercurve_runtime.inl, installed first).
     mpchecksum::AddModifierCurve(g_mcOn.load(), g_mcKeysHash, settings);
-    // New galaxies' random empires (empirequotas_runtime.inl, installed first).
-    mpchecksum::AddEmpireQuotas(g_eqOn, g_eqRulesHash, settings);
+    // New galaxies' random empires (empirequotas_mp.inl): last, since the lobby's tab only comes when the
+    // checksum differs from the game's own anyway.
+    mpchecksum::AddEmpireQuotas(InstallEmpireQuotasMp(img, !mpchecksum::Fingerprint(settings).empty()), settings);
     g_mpText = mpchecksum::Fingerprint(settings);
     if (g_mpText.empty()) {
         Log(LogLevel::Info, "multiplayer",

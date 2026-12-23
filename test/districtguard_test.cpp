@@ -1,4 +1,4 @@
-// Tests for districtguard.h ([numeric_fixes] remove_all_districts_guard): runs the stub on fake colonies
+// Tests for districtguard.h ([bugfixes] remove_all_districts_guard): runs the stub on fake colonies
 // for both colony registers and, given a stellaris.exe, checks that the effect is found once with the
 // bytes the stub replaces and an epilogue where the empty path goes.
 // Usage: districtguard_test.exe [<stellaris.exe>]

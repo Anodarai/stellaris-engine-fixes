@@ -152,8 +152,6 @@ struct FleetTabs {
     uint8_t* updateCall = nullptr;
     uint8_t* listUpdate = nullptr;
     size_t tabType = 0;
-    size_t options = 0, optionsWindow = 0;
-    size_t colonies = 0, coloniesWindow = 0;
 };
 
 inline bool LocateFleetTabs(const Image& img, FleetTabs& out, std::string& error) {
@@ -180,10 +178,6 @@ inline bool LocateFleetTabs(const Image& img, FleetTabs& out, std::string& error
     out.updateCall = tab + 13;
     out.listUpdate = baseUpdate;
     out.tabType = Disp32(tabType[0] + 9);
-    out.options = Disp32(tab + 21);
-    out.optionsWindow = Disp32(tab + 33);
-    out.colonies = Disp32(tab + 56);
-    out.coloniesWindow = Disp32(tab + 68);
     return true;
 }
 

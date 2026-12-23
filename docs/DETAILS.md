@@ -23,9 +23,10 @@ Settings live in `stellaris-engine-fixes.ini` beside `winmm.dll`; edit it while 
 
 ### Fleet sorting
 
-Open **Reorder Fleets** to the left of **Reorder Colonies** on Overview, or next to Outliner Settings
-on Ships. Both tabs use the same order. Selections take effect while paused. With script storage
-enabled, the chosen order and the recorded fleet dates follow each save.
+Click **Reorder Fleets** to the left of **Reorder Colonies** on Overview, or next to Outliner Settings
+on Ships. Each click cycles through **Name**, **Oldest first**, and **Game order**. The tooltip shows the
+current and next order. The list refreshes while paused, and both tabs share the order. With script
+storage enabled, the chosen order and recorded fleet dates follow each save.
 
 ### Wars in the Outliner
 

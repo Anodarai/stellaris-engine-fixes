@@ -54,34 +54,28 @@ void CheckFleetSorting() {
     Check(FleetCreationDate(child.id, target) == 150 && FleetCreationDate(0, source) == 90,
           "split keeps original and stamps child with current date");
 
-    // Click a sort choice without advancing the simulation or dispatching a frame.
-    struct MockButton {
-        uintptr_t* vtable;
-        std::string label;
-    };
-    uintptr_t buttonTable[0x100 / sizeof(void*)]{};
-    buttonTable[starbasetemplates::kButtonShowSlot / 8] =
-        reinterpret_cast<uintptr_t>(+[](uint8_t*) {});
-    MockButton buttons[] = {{buttonTable, {}}, {buttonTable, {}}, {buttonTable, {}}};
+    // Click the button without advancing the simulation or dispatching a frame.
     int32_t tabType = 1;
     auto* view = reinterpret_cast<uint8_t*>(&tabType);
     uint8_t root{};
-    auto& pane = g_fleetPanes[1];
-    pane.root = &root;
-    for (int i = kFleetName; i <= kFleetGame; ++i)
-        pane.controls[i] = {kFleetSortObserver, view, &root,
-                            reinterpret_cast<uint8_t*>(&buttons[i - kFleetName]), i};
+    auto& toggle = g_fleetToggles[1];
+    toggle.root = &root;
+    toggle.control = {kFleetSortObserver, view, &root, nullptr, 0};
     static int refreshes = 0;
     g_fleetListUpdate = [](uint8_t* v, bool force) {
         Check(force && uinavigation::Field<int>(v, 0) == 1, "sort click forces the native Ships list update");
         ++refreshes;
     };
-    g_guiButtonText = reinterpret_cast<uint8_t*>(+[](uint8_t* b, const game::String* text, void*) {
-        reinterpret_cast<MockButton*>(b)->label.assign(text->data(), text->size);
-    });
-    FleetSortClick(&pane.controls[kFleetDate], nullptr);
-    Check(refreshes == 1 && g_fleetMode == Mode::Date && buttons[1].label == "[Oldest first]",
-          "click updates the sort order and selection immediately");
+    FleetSortClick(&toggle.control, nullptr);
+    Check(refreshes == 1 && g_fleetMode == Mode::Date, "click moves to the next sort order immediately");
+    static std::string tooltip;
+    g_fleetTooltipAssign = [](game::String*, const char* text, size_t length) -> void* {
+        tooltip.assign(text, length);
+        return nullptr;
+    };
+    Check(FleetSortTooltip(nullptr, nullptr, nullptr) &&
+          tooltip == "Reorder Fleets\nCurrent order: Oldest first\nClick for: Game order", "tooltip names the orders");
+    g_fleetTooltipAssign = nullptr;
 
     // Delay the writer until after changing mode and merging. Only the disk
     // snapshot should include fleet history, frozen at save acceptance.
@@ -97,14 +91,16 @@ void CheckFleetSorting() {
     g_origZipAndWrite = nullptr;
     g_storeOn = false;
     g_mp.session = nullptr;
-    FleetSortClick(&pane.controls[kFleetGame], nullptr);
+    FleetSortClick(&toggle.control, nullptr);
     g_origCompare = [](void*, uint32_t a, uint32_t b) { return a > b; };
     g_origFleetUpdate = [](void*, bool) { return CompareHook(nullptr, 2, 1) ? 42 : 0; };
     Check(refreshes == 2 && g_fleetMode == Mode::Vanilla && FleetGroupUpdateHook(nullptr, false) == 42 &&
           g_fleetCompares == 0, "vanilla delegates to native comparator");
-    pane = {};
+    FleetSortClick(&toggle.control, nullptr);
+    Check(refreshes == 3 && g_fleetMode == Mode::Name, "third click returns to name order");
+    g_fleetMode = Mode::Date;
+    toggle = {};
     g_fleetListUpdate = nullptr;
-    g_guiButtonText = nullptr;
 
     g_origFleetMerge = [](uint8_t*, uint8_t*) {};
     FleetMergeHook(source, target);

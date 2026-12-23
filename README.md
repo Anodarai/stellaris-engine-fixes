@@ -28,9 +28,10 @@ Features marked **NEW** were added in **v0.4.5**. See the [v0.4.5 release notes]
 
 ## Interface (`[interface]`, on by default)
 
-- **Reorder Fleets** (`fleet_sort`, **NEW**) — Open the panel from the Overview or Ships outliner
-  header. Choose **Name**, **Oldest first**, or **Game order** to refresh the list immediately, including
-  while paused. Megastructures keep natural name sorting. ([details](docs/DETAILS.md#fleet-sorting))
+- **Reorder Fleets** (`fleet_sort`, **NEW**) — Click the button on Overview or Ships to cycle
+  through **Name**, **Oldest first**, and **Game order**. The list refreshes immediately, even while
+  paused. The tooltip shows the current and next order. Megastructures keep natural name sorting.
+  ([details](docs/DETAILS.md#fleet-sorting))
 - **Species search and faster scrolling** (**NEW**) — Search species and subspecies by name, keep your
   scroll position when reopening the list, and reduce refresh and layout work in large lists.
   (`species_search`, `species_keep_scroll`, `species_fast_list`)

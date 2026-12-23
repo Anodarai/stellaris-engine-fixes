@@ -11,7 +11,7 @@ The default configuration enables interface improvements, performance changes, t
 
 | Setting | Default | Effect |
 |---|---:|---|
-| `fleet_sort` | `name` | Initial military outliner order. `name` sorts naturally with older fleets first when names match, `date` sorts oldest first, and `vanilla` uses the game's order. **Reorder Fleets** on Overview and Ships applies a choice immediately, including while paused. With script storage enabled, the save keeps the choice and dates. For old saves, the oldest surviving ship supplies the initial fleet date. |
+| `fleet_sort` | `name` | Initial military outliner order. `name` sorts naturally with older fleets first when names match, `date` sorts oldest first, and `vanilla` uses the game's order. Each click on **Reorder Fleets** on Overview or Ships advances to the next order and refreshes the list, including while paused. The tooltip shows the current and next order. With script storage enabled, the save keeps the choice and dates. For old saves, the oldest surviving ship supplies the initial fleet date. |
 | `species_search` | `1` | Adds a search box to the species list. Matches species and subspecies names regardless of case or accents. |
 | `species_keep_scroll` | `1` | Retains the species list's scroll position when the view is reopened and when rows refresh. |
 | `species_fast_list` | `1` | Refreshes the list at most twice a second during ordinary play. Player actions refresh immediately. Batches layout and skips unnecessary work for rows outside the visible list. |

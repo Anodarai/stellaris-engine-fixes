@@ -5,67 +5,16 @@ using FleetListUpdate = void (*)(uint8_t*, bool);
 FleetListUpdate g_fleetListUpdate = nullptr;
 game::AssignFn g_fleetTooltipAssign = nullptr;
 
-enum FleetControl { kFleetToggle, kFleetTitle, kFleetClose, kFleetName, kFleetDate, kFleetGame, kFleetControlCount };
-struct FleetPane {
+// One button that steps through the orders. A panel of buttons can't live in the tab window: the
+// window clips what lies outside it, and showing it shows every child again, hidden ones included.
+struct FleetToggle {
     uint8_t* root = nullptr;
-    GuiControl controls[kFleetControlCount]{};
+    GuiControl control{};
     fleetsort::Mode applied = fleetsort::Mode::Name;
-    int left = 0;
-    bool open = false;
 };
-FleetPane g_fleetPanes[2]; // Government (Overview) and Ships
+FleetToggle g_fleetToggles[2]; // Government (Overview) and Ships
 
-const char* const kFleetNames[] = {
-    "sef_reorder_fleets", "sef_fleet_title", "sef_fleet_close",
-    "sef_fleet_name", "sef_fleet_date", "sef_fleet_game"};
-const char* const kFleetLabels[] = {"", "Reorder Fleets", "Close", "Name", "Oldest first", "Game order"};
-const char* const kFleetSelectedLabels[] = {"[Name]", "[Oldest first]", "[Game order]"};
-
-void ShowFleetPane(FleetPane& pane, bool open) {
-    pane.open = open;
-    for (int i = kFleetTitle; i < kFleetControlCount; ++i)
-        GuiButtonShow(pane.controls[i].button, open);
-    if (open) {
-        for (int i = kFleetName; i <= kFleetGame; ++i)
-            GuiButtonText(pane.controls[i].button, i - kFleetName == static_cast<int>(g_fleetMode)
-                                                     ? kFleetSelectedLabels[i - kFleetName] : kFleetLabels[i]);
-    }
-}
-
-// Existing native popups also sit to the left of the tab. Leave room for one
-// that is already open instead of covering it or dismissing the player's options.
-int FleetPopupWidth(uint8_t* tab) {
-    using namespace uinavigation;
-    int width = 0;
-    for (auto offsets : {std::pair{g_fleetTabs.options, g_fleetTabs.optionsWindow},
-                         std::pair{g_fleetTabs.colonies, g_fleetTabs.coloniesWindow}}) {
-        auto* popup = Field<uint8_t*>(tab, offsets.first);
-        auto* window = popup ? Field<uint8_t*>(popup, offsets.second) : nullptr;
-        if (window && Field<uint8_t>(window, 0x41)) {
-            Point size{};
-            g_guiWindowGetSize(window, &size);
-            if (size.x > 0 && size.x <= 800)
-                width = (std::max)(width, size.x + 8);
-        }
-    }
-    return width;
-}
-
-void PlaceFleetPane(FleetPane& pane, uint8_t* tab) {
-    const int left = -298 - FleetPopupWidth(tab);
-    if (pane.left == left)
-        return;
-    pane.left = left;
-    GuiButtonPlace(pane.controls[kFleetTitle].button, {left, 0, 222, 28});
-    GuiButtonPlace(pane.controls[kFleetClose].button, {left + 222, 0, 68, 28});
-    constexpr int widths[] = {82, 102, 106};
-    int x = left;
-    for (int i = kFleetName; i <= kFleetGame; ++i) {
-        const int width = widths[i - kFleetName];
-        GuiButtonPlace(pane.controls[i].button, {x, 28, width, 27});
-        x += width;
-    }
-}
+constexpr char kFleetToggleName[] = "sef_reorder_fleets";
 
 void FleetSortClick(GuiControl* control, const void*) {
     __try {
@@ -73,29 +22,18 @@ void FleetSortClick(GuiControl* control, const void*) {
             return;
         auto* view = control->view;
         const int tab = uinavigation::Field<int>(view, g_fleetTabs.tabType);
-        if (tab < 0 || tab >= static_cast<int>(std::size(g_fleetPanes)))
+        if (tab < 0 || tab >= static_cast<int>(std::size(g_fleetToggles)))
             return;
-        auto& pane = g_fleetPanes[tab];
-        if (control->root != pane.root)
+        auto& toggle = g_fleetToggles[tab];
+        if (control->root != toggle.root)
             return;
-        if (control->action == kFleetToggle) {
-            if (!pane.open)
-                PlaceFleetPane(pane, view);
-            ShowFleetPane(pane, !pane.open);
-        } else if (control->action == kFleetClose) {
-            ShowFleetPane(pane, false);
-        } else if (control->action >= kFleetName && control->action <= kFleetGame) {
-            const auto mode = static_cast<fleetsort::Mode>(control->action - kFleetName);
-            if (g_fleetMode == mode)
-                return;
-            g_fleetMode = mode;
-            g_fleetOrdersLogged = 0;
-            // Force the full native update. Its ordinary path can count rows
-            // without rebuilding them, in particular while paused.
-            g_fleetListUpdate(view, true);
-            pane.applied = g_fleetMode;
-            ShowFleetPane(pane, true);
-        }
+        g_fleetMode = fleetsort::Next(g_fleetMode);
+        g_fleetOrdersLogged = 0;
+        Log(LogLevel::Debug, "fleets", "order set to %s", fleetsort::Label(g_fleetMode));
+        // Force the full native update. Its ordinary path can count rows
+        // without rebuilding them, in particular while paused.
+        g_fleetListUpdate(view, true);
+        toggle.applied = g_fleetMode;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log(LogLevel::Warn, "fleets", "could not apply the outliner control");
     }
@@ -107,9 +45,11 @@ const GuiControl::Callback kFleetSortObserver[] = {
     GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore, GuiControlIgnore};
 
 bool FleetSortTooltip(void*, const void*, game::String* instant) {
-    constexpr char text[] = "Reorder Fleets";
+    char text[128];
+    const int length = snprintf(text, sizeof(text), "Reorder Fleets\nCurrent order: %s\nClick for: %s",
+                                fleetsort::Label(g_fleetMode), fleetsort::Label(fleetsort::Next(g_fleetMode)));
     __try {
-        g_fleetTooltipAssign(instant, text, sizeof(text) - 1);
+        g_fleetTooltipAssign(instant, text, static_cast<size_t>(length));
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -131,7 +71,7 @@ bool FleetButtonType(uint8_t* type) {
                        reinterpret_cast<void (*)()>(g_navigation.locations.buttonFactory);
 }
 
-bool BuildFleetPane(uint8_t* tab, int index, uint8_t* root, FleetPane& pane) {
+bool BuildFleetToggle(uint8_t* tab, int index, uint8_t* root, FleetToggle& out) {
     using namespace uinavigation;
     using namespace starbasetemplates;
     auto* colonyButton = GuiWindowButton(root, "rearrange");
@@ -144,14 +84,14 @@ bool BuildFleetPane(uint8_t* tab, int index, uint8_t* root, FleetPane& pane) {
     // button position from Options in that case.
     auto* anchor = colonyButton ? colonyButton : optionsButton;
     Point anchorSize{}, size{};
-    if (!anchor || !FleetButtonType(textType) || !GuiButtonMeasureSize(anchor, anchorSize))
+    const bool icon = FleetButtonType(colonyType);
+    if (!anchor || !(icon || FleetButtonType(textType)) || !GuiButtonMeasureSize(anchor, anchorSize))
         return false;
     g_guiWindowGetSize(root, &size);
     if (size.x < 160)
         return false;
 
     const auto at = Field<Point>(anchor, kButtonPosition);
-    const bool icon = FleetButtonType(colonyType);
     const int width = icon ? anchorSize.x : 46;
     const bool reserveColonySlot = index == 0 || !colonyButton || Field<uint8_t>(colonyButton, 0x41);
     const int shift = reserveColonySlot ? width + 5 : 0;
@@ -159,31 +99,22 @@ bool BuildFleetPane(uint8_t* tab, int index, uint8_t* root, FleetPane& pane) {
     if (toggle.x < 0 || toggle.x + toggle.w > size.x)
         return false;
 
-    pane = {};
-    pane.root = root;
-    pane.applied = g_fleetMode;
-    for (int i = kFleetTitle; i < kFleetControlCount; ++i) {
-        const auto* observer = i == kFleetTitle ? kGuiInertObserver : kFleetSortObserver;
-        if (auto* existing = GuiWindowButton(root, kFleetNames[i])) {
-            pane.controls[i] = {observer, tab, root, existing, i};
-        } else if (!GuiCreateButton(textType, root, size, {}, kFleetNames[i], kFleetLabels[i], pane.controls[i], tab,
-                                    root, i, nullptr, 0, observer)) {
-            ShowFleetPane(pane, false);
-            return false;
-        }
-    }
-    ShowFleetPane(pane, false);
-    if (auto* existing = GuiWindowButton(root, kFleetNames[kFleetToggle])) {
-        pane.controls[kFleetToggle] = {kFleetSortObserver, tab, root, existing, kFleetToggle};
+    out = {};
+    out.root = root;
+    out.applied = g_fleetMode;
+    if (auto* existing = GuiWindowButton(root, kFleetToggleName)) {
+        out.control = {kFleetSortObserver, tab, root, existing, 0};
         return true;
     }
-    auto* button = GuiCreateButton(icon ? colonyType : textType, root, size, toggle, kFleetNames[kFleetToggle],
-                                   icon ? "" : "Sort", pane.controls[kFleetToggle], tab, root, kFleetToggle,
+    auto* button = GuiCreateButton(icon ? colonyType : textType, root, size, toggle, kFleetToggleName,
+                                   icon ? "" : "Sort", out.control, tab, root, 0,
                                    icon ? colonyButton : nullptr, shift, kFleetSortObserver);
     if (!button)
         return false;
     Method<PointerMethod>(button, guislots::Slot(guislots::kSetTooltipHandler))(
         button, reinterpret_cast<uint8_t*>(&g_fleetSortTooltip));
+    // A new widget starts hidden and the window is already on screen: only its next Show would reach it.
+    GuiButtonShow(button, true);
     Log(LogLevel::Debug, "fleets", "Reorder Fleets attached to tab %d at %d,%d", index, toggle.x, toggle.y);
     return true;
 }
@@ -193,33 +124,28 @@ bool BuildFleetPane(uint8_t* tab, int index, uint8_t* root, FleetPane& pane) {
 void FleetTabUpdate(uint8_t* tab, bool force) {
     using namespace uinavigation;
     const int index = Field<int>(tab, g_fleetTabs.tabType);
-    if (index < 0 || index >= static_cast<int>(std::size(g_fleetPanes)) || g_fleetFailed) {
+    if (index < 0 || index >= static_cast<int>(std::size(g_fleetToggles)) || g_fleetFailed) {
         g_fleetListUpdate(tab, force);
         return;
     }
-    auto& pane = g_fleetPanes[index];
+    auto& toggle = g_fleetToggles[index];
     auto* root = Field<uint8_t*>(tab, 0x78); // CGuiView::_pWindow
     const bool visible = root && Field<uint8_t>(root, 0x41);
-    g_fleetListUpdate(tab, force || (visible && pane.applied != g_fleetMode));
+    g_fleetListUpdate(tab, force || (visible && toggle.applied != g_fleetMode));
     if (!visible)
         return;
     __try {
-        auto* live = GuiWindowButton(root, kFleetNames[kFleetToggle]);
-        if (pane.root != root || pane.controls[kFleetToggle].button != live) {
-            if (!BuildFleetPane(tab, index, root, pane)) {
-                pane.root = root;
+        auto* live = GuiWindowButton(root, kFleetToggleName);
+        if (toggle.root != root || toggle.control.button != live) {
+            if (!BuildFleetToggle(tab, index, root, toggle)) {
+                toggle.root = root;
                 Log(LogLevel::Warn, "fleets", "could not attach Reorder Fleets to tab %d", index);
             }
         }
-        if (pane.open) {
-            PlaceFleetPane(pane, tab);
-            if (pane.applied != g_fleetMode)
-                ShowFleetPane(pane, true);
-        }
-        pane.applied = g_fleetMode;
+        toggle.applied = g_fleetMode;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        pane = {};
-        pane.root = root;
+        toggle = {};
+        toggle.root = root;
         Log(LogLevel::Warn, "fleets", "failed to attach the outliner controls on tab %d", index);
     }
 }
